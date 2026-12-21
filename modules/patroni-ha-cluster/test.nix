@@ -508,7 +508,16 @@ pkgs.testers.runNixOSTest {
             m.fail(f"grep -qi {WD_WORD} {cfgfile}")
 
             m.fail("lsmod | grep -qw softdog")
-            m.fail(f"test -e {WD_DEV}")
+            # Q35 QEMU guests expose the emulated ICH9 hardware timer (iTCO_wdt)
+            # at WD_DEV even with softwareWatchdog = false; assert no software
+            # device is registered and that the patroni udev rule did not grant
+            # patroni ownership of any hardware device that happens to exist.
+            m.fail(
+                f"grep -qi 'software {WD_WORD}' /sys/class/{WD_WORD}/*/identity 2>/dev/null"
+            )
+            if m.execute(f"test -e {WD_DEV}")[0] == 0:
+                owner = m.succeed(f"stat -c %U {WD_DEV}").strip()
+                assert owner != "patroni", f"{n}: {WD_DEV} is unexpectedly owned by {owner}"
 
             held = m.succeed(
                 f"find /proc/[0-9]*/fd -maxdepth 1 -type l -lname '{WD_DEV}*' 2>/dev/null || true"

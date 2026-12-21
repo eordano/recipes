@@ -130,7 +130,7 @@ Import `default.nix` as a NixOS module:
   whose ports are all unplugged keeps it retrying; `service-sockets-require-all`
   then makes it exit after the two minutes rather than run deaf, and the unit's
   `Restart=on-failure` starts it again, so a cable plugged in later still gets
-  DHCP. Caught by the `netcompanion-router` VM test.
+  DHCP. Caught by the `tailscale-lan-router` VM test.
 - The `.lan` search domain and the `${bridge.name}.lan -> gateway` mapping are
   conveniences; rename them in `dns.customMappings` / the Kea `domain-name`
   option if you use a different internal suffix.

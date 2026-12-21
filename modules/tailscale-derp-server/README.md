@@ -131,6 +131,7 @@ map (region with `HostName = "derp.example.com"`, `DERPPort = 443`,
 | Option | Default | Purpose |
 | --- | --- | --- |
 | `enable` | `false` | Turn the module on. |
+| `package` | `pkgs.tailscale.derper` | The derper to run; any package with `bin/derper`, such as a patched build. |
 | `hostname` | (required) | DERP hostname; must match the TLS cert. |
 | `port` | `8443` | derper's own HTTPS listener. `443` = run direct, no nginx. |
 | `stunPort` | `3478` | STUN port (opened on the firewall). |

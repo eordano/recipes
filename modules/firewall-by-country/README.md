@@ -174,6 +174,6 @@ while this module is still appending its `ipset restore` input to a `mktemp`
 file there: the file is unlinked mid-write, every later `>>` recreates it with
 only the remaining lines, `ipset restore` loads a partial set list, the
 existence check fails, and the host boots with `firewall.service` failed, which
-leaves INPUT on policy ACCEPT without the nixos-fw chain. Seen on vpnhead on
-2026-10-30, the first reboot after the module went fleet-wide. The generator
+leaves INPUT on policy ACCEPT without the nixos-fw chain (caught on an edge
+gateway's first reboot after rollout). The generator
 now streams straight into `ipset restore`, so no file is involved.

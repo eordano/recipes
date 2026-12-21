@@ -180,7 +180,7 @@ For a build machine this is worse than for a shell, because it is invisible:
 nothing interactive fails, a fetch inside a build just gets denied and the
 build looks like a source problem.
 
-The sibling recipe [`tmux-ssh-agent-stable-sock`](tmux-ssh-agent-stable-sock.md)
+The sibling recipe [`tmux-ssh-agent-survival`](tmux-ssh-agent-survival.md)
 solves the same family of bug from the other end, for interactive sessions.
 
 ### Trap 4 -- `builders-use-substitutes` defaults to false

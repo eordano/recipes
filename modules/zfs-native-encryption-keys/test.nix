@@ -51,6 +51,7 @@ let
     mountOptions = [
       "zfsutil"
       "noauto"
+      "x-systemd.wanted-by=multi-user.target"
     ];
   };
 
@@ -62,6 +63,7 @@ let
     mountOptions = [
       "zfsutil"
       "noauto"
+      "x-systemd.wanted-by=multi-user.target"
     ];
   };
 
@@ -82,6 +84,7 @@ let
       wiredMount.options == [
         "zfsutil"
         "noauto"
+        "x-systemd.wanted-by=multi-user.target"
         "x-systemd.requires=zfs-load-key-testpool.service"
         "x-systemd.after=zfs-load-key-testpool.service"
       ];

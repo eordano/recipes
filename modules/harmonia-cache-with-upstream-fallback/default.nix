@@ -125,8 +125,11 @@ in
         bind = "127.0.0.1:${toString cfg.port}";
         inherit (cfg) workers;
         inherit (cfg) priority;
+        enable_compression = lib.mkDefault true;
       };
     };
+
+    systemd.services.harmonia.stopIfChanged = lib.mkDefault false;
 
     systemd.tmpfiles.rules = mkIf fb.enable [
       "d ${fb.cacheDir} 0755 nginx nginx -"
@@ -139,6 +142,11 @@ in
       ''
     );
 
+    services.nginx.upstreams."harmonia_local" = {
+      servers."127.0.0.1:${toString cfg.port}" = { };
+      extraConfig = "keepalive 32;";
+    };
+
     services.nginx.virtualHosts."${cfg.domain}" = {
       forceSSL = true;
       useACMEHost = cfg.acmeHost;
@@ -147,15 +155,20 @@ in
         set $harmonia_upstream ${fb.endpoint};
       '';
       locations."/" = {
-        proxyPass = "http://127.0.0.1:${toString cfg.port}";
+        proxyPass = "http://harmonia_local";
         recommendedProxySettings = false;
         extraConfig = ''
+          proxy_http_version 1.1;
+          proxy_set_header Connection "";
           proxy_set_header Host $host;
           proxy_set_header X-Real-IP $remote_addr;
           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
           proxy_set_header X-Forwarded-Proto $scheme;
 
-          proxy_cache_valid 200 365d;
+          # Large NAR streams over slow/remote uplinks can exceed nginx's 60s default.
+          proxy_read_timeout 600s;
+          proxy_send_timeout 600s;
+
           expires max;
           add_header Cache-Control "public, immutable" always;
 
@@ -207,7 +220,10 @@ in
           add_header X-Cache-Status $upstream_cache_status always;
           expires max;
 
-          proxy_buffering off;
+          # proxy_buffering MUST remain on for nginx proxy_cache to store
+          # upstream responses; proxy_max_temp_file_size lets large NARs cache.
+          proxy_buffering on;
+          proxy_max_temp_file_size 4096m;
           proxy_request_buffering off;
         '';
       };

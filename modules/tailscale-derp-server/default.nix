@@ -7,7 +7,7 @@
 let
   cfg = config.services.derp-server;
 
-  derper = pkgs.tailscale.derper;
+  derper = cfg.package;
 
   useNginx = cfg.port != 443;
 
@@ -25,6 +25,12 @@ let
 in
 {
   options.services.derp-server = {
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.tailscale.derper;
+      defaultText = lib.literalExpression "pkgs.tailscale.derper";
+      description = "The derper to run: any package with bin/derper, such as a patched build.";
+    };
     enable = lib.mkOption {
       type = lib.types.bool;
       default = false;

@@ -119,7 +119,3 @@ rather than a hard error.)
   adjust the `sed` extraction.
 - One canary is enough. Any decryptable secret primes the session; the
   wrapper decrypts to `/dev/null` purely for the PIN-cache side effect.
-## See also
-
-- [agenix-rekey-yubikey-pin-prime](agenix-rekey-yubikey-pin-prime.md) -- a simpler single-subcommand wrapper (one binary per `callPackage` call) if you don't need the bundled `agenix-encrypt` helper.
-- [agenix-yubikey-pin-prime](agenix-yubikey-pin-prime.md) -- the lowest-level factory: accepts the agenix subcommand as a string or list and exposes an `agenixBin` override for non-standard binary paths.

@@ -892,7 +892,20 @@ in
             done
             [ "$ok" = 1 ] || continue
 
-            install -d -o "$user" -m 0755 "$home/.config/direnv/lib" 2>/dev/null || continue
+            # Each missing component is made for the user. install -d would leave
+            # the parents to root, and in a home that starts empty at boot that
+            # locks the user's own home-manager out of ~/.config.
+            owner="$(stat -c %u:%g "$home")"
+            dir="$home"
+            for part in .config direnv lib; do
+              dir="$dir/$part"
+              [ -d "$dir" ] && continue
+              mkdir -m 0755 "$dir" 2>/dev/null && chown "$owner" "$dir" || {
+                ok=0
+                break
+              }
+            done
+            [ "$ok" = 1 ] || continue
             ln -sfn /etc/devvm-direnv-layout.sh "$home/.config/direnv/lib/devvm.sh"
             chown -h "$user" "$home/.config/direnv/lib/devvm.sh" 2>/dev/null || true
           done

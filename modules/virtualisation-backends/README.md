@@ -65,6 +65,11 @@ package = pkgs.qemu_full.override {
 };
 ```
 
+Put that same package on the system path
+(`config.virtualisation.libvirtd.qemu.package`), not plain `pkgs.qemu`: the two
+are different derivations, so listing `qemu` ships a second build of the same
+version (about 1 GB) next to the one libvirtd runs.
+
 ### Bonus gotcha
 
 Recent nixpkgs removed the `x11` sub-option from

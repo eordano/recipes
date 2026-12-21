@@ -84,6 +84,28 @@ ordering so that can't happen.
 `_SYSTEMD_UNIT` + a substring) before they fan out to every downstream
 transform, so you filter each spam line once rather than in every consumer.
 
+### 6. Give the sink address an `http://` scheme
+
+Vector 0.61 reads a `vector` sink address without a scheme as `https://` (a
+documented breaking change, vectordotdev/vector#26699, deprecated since 0.59;
+`tls.enabled = false` alone does not bring `http` back). The receiver speaks
+plaintext gRPC, so the TCP connect succeeds and the TLS
+handshake fails, and every request retries forever with only `HTTP request
+failed: client error (Connect)` to show for it. 0.60 read the same address as
+`http://` and accepts the explicit form too, so the module writes
+`http://<upstream>:<port>` for both sinks. A shipper on 0.61 that sent
+`collector:4044` delivered nothing for over a week while every port test
+passed.
+
+### 7. A removed upstream's disk buffer is deleted at start
+
+Each forwarding sink keeps its disk buffer under `buffer/v2/<sink>`, and Vector
+never looks at the directory of a sink that is gone. On an edge host the buffers for
+a dropped upstream still held 1.85 GiB of a 20 GB disk months later. The unit's `preStart` deletes every `forward_logs_*` and
+`forward_metrics_*` directory that no current disk-buffered sink names, which also
+covers a sink switched to `vectorBufferType = "memory"`; what such a directory
+queued could never be delivered anyway.
+
 ## Usage
 
 Import the module and enable it on a shipper:

@@ -23,7 +23,7 @@ let
     while true; do
       for query in "''${QUERIES[@]}"; do
         if dig_output=$(${pkgs.dnsutils}/bin/dig +time=${toString cfg.digTimeout} +tries=1 "$query" 2>&1); then
-          result=$(echo "$dig_output" | ${pkgs.gnugrep}/bin/grep -v '^;' | ${pkgs.gnugrep}/bin/grep -v '^$' | ${pkgs.gawk}/bin/awk '/^[^;]/ {print $NF; exit}')
+          result=$(echo "$dig_output" | ${pkgs.gawk}/bin/awk '/^[^;[:space:]]/ {print $NF; exit}' || true)
           query_time=$(echo "$dig_output" | ${pkgs.gnugrep}/bin/grep -oP 'Query time: \K[0-9]+' || echo "N/A")
 
           if [ -n "$result" ]; then

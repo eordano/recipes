@@ -67,15 +67,17 @@ let
       # daemon is still coming up. Wait for it to actually answer before judging
       # the login state.
       BACKEND_STATE=""
-      for _ in $(seq 1 ${toString readyTimeoutSeconds}); do
+      HAVE_NODE_KEY=""
+      for _ in $(seq 1 ${toString (readyTimeoutSeconds * 5)}); do
         CURRENT_STATUS=$(${tailscaleCmd} status --json 2>/dev/null || echo "")
         if [[ -n "$CURRENT_STATUS" ]]; then
           BACKEND_STATE=$(echo "$CURRENT_STATUS" | ${pkgs.jq}/bin/jq -r '.BackendState // ""')
+          HAVE_NODE_KEY=$(echo "$CURRENT_STATUS" | ${pkgs.jq}/bin/jq -r '.HaveNodeKey // false')
           if [[ -n "$BACKEND_STATE" && "$BACKEND_STATE" != "NoState" ]]; then
             break
           fi
         fi
-        sleep 1
+        sleep 0.2
       done
 
       # Re-authenticating with a preauth key mints a NEW node: on a fleet whose
@@ -83,9 +85,19 @@ let
       # its tags, as a duplicate of itself, and the ACLs then refuse it. Only do
       # that when the daemon positively reports it needs a login. An unreachable
       # daemon tells us nothing, so leave the existing registration alone.
+      #
+      # NoState is not such a report. A registered node reads NoState from the
+      # moment its daemon answers until the control server has: for the whole
+      # wait above on a boot with no network, or while the control server is
+      # down. A node that holds a node key is registered; it gets a plain
+      # `tailscale up`, which reconnects it as itself when the server answers.
+      # NoState forces a login only on a node with no key, which has no
+      # registration to lose.
       FORCE_REAUTH=""
       if [[ -z "$BACKEND_STATE" ]]; then
         echo "tailscaled did not become responsive; leaving the existing registration untouched"
+      elif [[ "$BACKEND_STATE" == "NoState" && "$HAVE_NODE_KEY" == "true" ]]; then
+        echo "tailscaled holds a node key and has no answer from the control server yet; leaving the existing registration untouched"
       elif [[ "$BACKEND_STATE" == "NeedsLogin" || "$BACKEND_STATE" == "NoState" ]]; then
         echo "${notConnectedMsg}"
         FORCE_REAUTH="--force-reauth"
@@ -107,7 +119,7 @@ let
             break
           fi
           echo "Waiting for exit node ${useExitNode} to appear (attempt $i/30)..."
-          sleep 2
+          sleep 0.5
         done
       ''}
     '';
@@ -403,10 +415,8 @@ in
               description = "Route local bridge/VM subnets via main table instead of Tailscale exit node";
               after = [
                 "tailscale-init.service"
-              ]
-              ++ lib.optional config.virtualisation.docker.enable "docker.service"
-              ++ lib.optional config.virtualisation.libvirtd.enable "libvirtd.service";
-              wantedBy = [ "multi-user.target" ];
+              ];
+              wantedBy = [ "tailscale-init.service" ];
 
               path = [ pkgs.iproute2 ];
 
@@ -433,11 +443,15 @@ in
               "tailscaled.service"
             ];
             wants = [ "network-online.target" ];
-            wantedBy = [ "multi-user.target" ];
+            wantedBy = [ "tailscaled.service" ];
+            startLimitIntervalSec = 0;
 
             serviceConfig = {
               Type = "oneshot";
               RemainAfterExit = true;
+              TimeoutStartSec = "60s";
+              Restart = "on-failure";
+              RestartSec = 30;
               ExecStart = mkInitScript {
                 scriptName = "tailscale-init";
                 tailscaleCmd = "${pkgs.tailscale}/bin/tailscale";
@@ -472,7 +486,10 @@ in
                 ];
                 wants = [ "tailscaled-${name}.service" ];
                 partOf = [ "tailscaled.service" ];
-                wantedBy = [ "multi-user.target" ];
+                wantedBy = [
+                  "multi-user.target"
+                  "tailscaled.service"
+                ];
 
                 path = [
                   pkgs.iptables
@@ -530,6 +547,7 @@ in
                 serviceConfig = {
                   Type = "oneshot";
                   RemainAfterExit = true;
+                  TimeoutStartSec = "45s";
                 };
               };
             }

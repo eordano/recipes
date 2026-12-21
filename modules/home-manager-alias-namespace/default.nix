@@ -151,6 +151,7 @@ in
   config = lib.mkIf cfg {
     systemd.services.nix-index-update = lib.mkIf hm.nixIndex.enable {
       description = "Rebuild the nix-index files database (nix-locate / command-not-found)";
+      restartIfChanged = false;
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       path = [
@@ -166,10 +167,21 @@ in
       serviceConfig = {
         Type = "oneshot";
         User = hm.nixIndex.user;
-        ExecStart = lib.concatStringsSep " " (
-          [ "${pkgs.nix-index}/bin/nix-index" ]
-          ++ map (scope: "--extra-scopes ${lib.escapeShellArg scope}") hm.nixIndex.extraScopes
-        );
+        ExecStart = pkgs.writeShellScript "nix-index-update" ''
+          set -euo pipefail
+          if ! ${pkgs.curl}/bin/curl -sf --max-time 5 -o /dev/null https://cache.nixos.org/nix-cache-info; then
+            echo "nix-index-update: cache.nixos.org unreachable, skipping"
+            exit 0
+          fi
+          exec ${
+            lib.concatStringsSep " " (
+              [ "${pkgs.nix-index}/bin/nix-index" ]
+              ++ map (scope: "--extra-scopes ${lib.escapeShellArg scope}") hm.nixIndex.extraScopes
+            )
+          }
+        '';
+        TimeoutStartSec = "25min";
+        CPUWeight = "idle";
         Nice = 19;
         IOSchedulingClass = "idle";
       };

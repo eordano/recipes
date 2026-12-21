@@ -116,7 +116,7 @@ in
         max_attempts=${toString cfg.maxAttempts}
         attempt=0
         while [ $attempt -lt $max_attempts ]; do
-          if ${pkgs.curl}/bin/curl -f -s -o "$CA_TMP" "${caCertUrl}"; then
+          if ${pkgs.curl}/bin/curl -f -s --connect-timeout 3 --max-time 10 -o "$CA_TMP" "${caCertUrl}"; then
             echo "Successfully downloaded CA certificate"
             break
           else
@@ -157,13 +157,15 @@ in
 
         systemd.user.services.docker-rootless-ca-setup = {
           description = "Download and setup Docker CA for rootless registry cache proxy";
-          wantedBy = [ "default.target" ];
+          wantedBy = [ "docker.service" ];
           before = [ "docker.service" ];
           after = [ "network-online.target" ];
           wants = [ "network-online.target" ];
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;
+            Restart = "on-failure";
+            RestartSec = "10s";
             PrivateTmp = true;
             ExecStart = pkgs.writeShellScript "docker-rootless-ca-setup" ''
               set -e
@@ -240,8 +242,14 @@ in
           description = "Download and setup Docker CA for registry cache proxy";
           wantedBy = [ "docker.service" ];
           before = [ "docker.service" ];
-          after = [ "network-online.target" ];
-          wants = [ "network-online.target" ];
+          after = [
+            "network-online.target"
+          ]
+          ++ lib.optional config.services.tailscale.enable "tailscaled.service";
+          wants = [
+            "network-online.target"
+          ]
+          ++ lib.optional config.services.tailscale.enable "tailscaled.service";
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;

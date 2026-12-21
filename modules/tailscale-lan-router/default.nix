@@ -134,6 +134,21 @@ in
       };
     };
 
+    directFallback = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Whether LAN clients may leave through the WAN interface directly.
+
+        true (the default) keeps the WAN masquerade, so clients stay online,
+        unprotected, whenever the tunnel is down. false makes the tunnel the
+        only way out: no WAN masquerade, and forwarded LAN traffic towards
+        anything but tailscale0 is dropped, so clients are offline until the
+        tunnel is back. Only meaningful with tailscaleExitNode, and only
+        implemented for the iptables firewall.
+      '';
+    };
+
     tailscaleExitNode = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -150,6 +165,12 @@ in
         source-NATted to the router's Tailscale IP before entering
         the tunnel.  The WAN masquerade remains as fallback when
         Tailscale is down.
+
+        It also keeps the router's own LAN subnets on the main routing
+        table.  With an exit node and LAN access not allowed, Tailscale
+        puts every local subnet into table 52 behind tailscale0, so the
+        router's replies to its own clients (ping, DNS, ssh) vanish
+        into the tunnel when an exit node comes up.
       '';
     };
   };
@@ -167,11 +188,11 @@ in
       resolvconf.useLocalResolver = true;
 
       nat = {
-        enable = true;
+        enable = cfg.directFallback;
         internalInterfaces = [ cfg.bridge.name ];
         externalInterface = cfg.wanInterface;
       }
-      // lib.optionalAttrs (cfg.tailscaleExitNode && !nftNat) {
+      // lib.optionalAttrs (cfg.tailscaleExitNode && !nftNat && cfg.directFallback) {
         extraCommands = ''
           iptables -t nat -C POSTROUTING -s ${cfg.lan.v4.subnet} -o tailscale0 -j MASQUERADE 2>/dev/null \
             || iptables -t nat -A POSTROUTING -s ${cfg.lan.v4.subnet} -o tailscale0 -j MASQUERADE
@@ -211,6 +232,17 @@ in
             iptables -C FORWARD -i tailscale0 -o ${cfg.bridge.name} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null \
               || iptables -A FORWARD -i tailscale0 -o ${cfg.bridge.name} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
           ''
+          + lib.optionalString (cfg.tailscaleExitNode && !cfg.directFallback) ''
+            lan_router_rule() {
+              "$@" || echo "lan-router: could not install: $*" >&2
+            }
+            iptables -t nat -C POSTROUTING -s ${cfg.lan.v4.subnet} -o tailscale0 -j MASQUERADE 2>/dev/null \
+              || lan_router_rule iptables -t nat -A POSTROUTING -s ${cfg.lan.v4.subnet} -o tailscale0 -j MASQUERADE
+            iptables -C FORWARD -i ${cfg.bridge.name} ! -o tailscale0 -j DROP 2>/dev/null \
+              || lan_router_rule iptables -I FORWARD 1 -i ${cfg.bridge.name} ! -o tailscale0 -j DROP
+            ip6tables -C FORWARD -i ${cfg.bridge.name} ! -o tailscale0 -j DROP 2>/dev/null \
+              || lan_router_rule ip6tables -I FORWARD 1 -i ${cfg.bridge.name} ! -o tailscale0 -j DROP
+          ''
         );
         extraStopCommands = lib.optionalString (!nftFirewall) (
           lib.optionalString cfg.lan.v6.enable ''
@@ -222,6 +254,11 @@ in
             iptables -D FORWARD -i tailscale0 -o ${cfg.bridge.name} -p udp --sport 41641 -j ACCEPT 2>/dev/null || true
             iptables -D FORWARD -i ${cfg.bridge.name} -o tailscale0 -j ACCEPT 2>/dev/null || true
             iptables -D FORWARD -i tailscale0 -o ${cfg.bridge.name} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+          ''
+          + lib.optionalString (cfg.tailscaleExitNode && !cfg.directFallback) ''
+            iptables -t nat -D POSTROUTING -s ${cfg.lan.v4.subnet} -o tailscale0 -j MASQUERADE 2>/dev/null || true
+            iptables -D FORWARD -i ${cfg.bridge.name} ! -o tailscale0 -j DROP 2>/dev/null || true
+            ip6tables -D FORWARD -i ${cfg.bridge.name} ! -o tailscale0 -j DROP 2>/dev/null || true
           ''
         );
 
@@ -256,6 +293,21 @@ in
           "20-${cfg.bridge.name}" = {
             matchConfig.Name = cfg.bridge.name;
             address = [ bridgeAddr4 ] ++ lib.optional cfg.lan.v6.enable bridgeAddr6;
+            routingPolicyRules = lib.optionals cfg.tailscaleExitNode (
+              [
+                {
+                  To = cfg.lan.v4.subnet;
+                  Table = "main";
+                  Priority = 5269;
+                }
+              ]
+              ++ lib.optional cfg.lan.v6.enable {
+                To = cfg.lan.v6.subnet;
+                Table = "main";
+                Priority = 5269;
+                Family = "ipv6";
+              }
+            );
             networkConfig = {
               ConfigureWithoutCarrier = true;
             }

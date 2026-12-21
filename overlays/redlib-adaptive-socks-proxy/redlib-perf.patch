@@ -1,0 +1,168 @@
+diff --git a/src/backends/mod.rs b/src/backends/mod.rs
+index 9a9ac12..a679940 100644
+--- a/src/backends/mod.rs
++++ b/src/backends/mod.rs
+@@ -342,10 +342,21 @@ fn popular_hot(path: &str) -> bool {
+ 	matches!(path.split('?').next().unwrap_or_default().trim_end_matches(".json"), "/r/popular" | "/r/popular/hot")
+ }
+ 
++/// Whether `path` is slow-changing subreddit metadata (`/about.json`, `/api/widgets`)
++/// that can safely stay cached longer than listings and comments.
++fn long_cacheable(path: &str) -> bool {
++	Kind::of(path) == Kind::Subreddit
++}
++
+ /// Fetches `path` from the first backend that serves it, and names that backend.
+ /// When Reddit refuses or fails, the last good response is served instead.
+ pub async fn fetch(path: String, quarantine: bool) -> Result<(Value, &'static str), String> {
+-	let found = match fetch_fresh(path.clone(), quarantine).await {
++	let result = if long_cacheable(&path) {
++		fetch_fresh_long(path.clone(), quarantine).await
++	} else {
++		fetch_fresh(path.clone(), quarantine).await
++	};
++	let found = match result {
+ 		Ok(found) => Ok(found),
+ 		Err((msg, true)) => stale::load(&path, quarantine).ok_or(msg),
+ 		Err((msg, false)) => Err(msg),
+@@ -359,10 +370,20 @@ pub async fn fetch(path: String, quarantine: bool) -> Result<(Value, &'static st
+ 	found
+ }
+ 
++/// Long-lived cache for subreddit metadata (`/about.json`) and widgets (`/api/widgets`).
++#[cached(max_size = 2000, ttl_secs = 3600)]
++async fn fetch_fresh_long(path: String, quarantine: bool) -> Result<(Value, &'static str), (String, bool)> {
++	fetch_fresh_uncached(path, quarantine).await
++}
++
+ /// `fetch` without the stale fallback; the error says whether Reddit failed
+ /// (blocked, rate limited, down) rather than answered.
+-#[cached(max_size = 100, ttl_secs = 30)]
++#[cached(max_size = 2000, ttl_secs = 180)]
+ async fn fetch_fresh(path: String, quarantine: bool) -> Result<(Value, &'static str), (String, bool)> {
++	fetch_fresh_uncached(path, quarantine).await
++}
++
++async fn fetch_fresh_uncached(path: String, quarantine: bool) -> Result<(Value, &'static str), (String, bool)> {
+ 	let kind = Kind::of(&path);
+ 	let mut blocked = false;
+ 	let mut failed = false;
+diff --git a/src/subreddit.rs b/src/subreddit.rs
+index ee4be41..468ce51 100644
+--- a/src/subreddit.rs
++++ b/src/subreddit.rs
+@@ -101,38 +101,7 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
+ 		return Ok(redirect(&["/user/", &sub_name[2..]].concat()));
+ 	}
+ 
+-	// Request subreddit metadata
+-	let mut about_error = None;
+-	let sub = if !sub_name.contains('+') && sub_name != subscribed && sub_name != "popular" && sub_name != "all" {
+-		// Regular subreddit, with new Reddit's sidebar fetched alongside
+-		let (sub, widgets) = tokio::join!(subreddit(&sub_name, quarantined), widgets(&sub_name, quarantined));
+-		about_error = sub.as_ref().err().cloned();
+-		Subreddit {
+-			widgets,
+-			..sub.unwrap_or_default()
+-		}
+-	} else if sub_name == subscribed {
+-		// Subscription feed
+-		if req.uri().path().starts_with("/r/") {
+-			subreddit(&sub_name, quarantined).await.unwrap_or_default()
+-		} else {
+-			Subreddit::default()
+-		}
+-	} else {
+-		// Multireddit, all, popular
+-		Subreddit {
+-			name: sub_name.clone(),
+-			..Subreddit::default()
+-		}
+-	};
+-
+ 	let req_url = req.uri().to_string();
+-	// Return landing page if this post if this is NSFW community but the user
+-	// has disabled the display of NSFW content or if the instance is SFW-only.
+-	if sub.nsfw && should_be_nsfw_gated(&req, &req_url) {
+-		return Ok(nsfw_landing(req, req_url).await.unwrap_or_default());
+-	}
+-
+ 	let mut params = format!("&raw_json=1{}", default_timeframe(&sort, req.uri().query().unwrap_or_default()));
+ 	if sub_name == "popular" {
+ 		params.push_str(&format!("&geo_filter={}", prefs.geo_filter));
+@@ -147,9 +116,62 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
+ 	let url = String::from(req.uri().path_and_query().map_or("", |val| val.as_str()));
+ 	let redirect_url = url[1..].replace('?', "%3F").replace('&', "%26").replace('+', "%2B");
+ 	let filters = get_filters(&req);
++	let all_filtered = sub_name.split('+').all(|s| filters.contains(s));
++
++	// Request subreddit metadata (and posts concurrently when the feed isn't filtered out)
++	let mut about_error = None;
++	let (sub, prefetched) = if !sub_name.contains('+') && sub_name != subscribed && sub_name != "popular" && sub_name != "all" {
++		// Regular subreddit, with new Reddit's sidebar and posts fetched alongside
++		let (sub, widgets, fetched) = if all_filtered {
++			let (sub, widgets) = tokio::join!(subreddit(&sub_name, quarantined), widgets(&sub_name, quarantined));
++			(sub, widgets, None)
++		} else {
++			let (sub, widgets, fetched) = tokio::join!(
++				subreddit(&sub_name, quarantined),
++				widgets(&sub_name, quarantined),
++				Post::fetch_from(&path, quarantined),
++			);
++			(sub, widgets, Some(fetched))
++		};
++		about_error = sub.as_ref().err().cloned();
++		(
++			Subreddit {
++				widgets,
++				..sub.unwrap_or_default()
++			},
++			fetched,
++		)
++	} else if sub_name == subscribed {
++		// Subscription feed
++		if req.uri().path().starts_with("/r/") {
++			if all_filtered {
++				(subreddit(&sub_name, quarantined).await.unwrap_or_default(), None)
++			} else {
++				let (sub, fetched) = tokio::join!(subreddit(&sub_name, quarantined), Post::fetch_from(&path, quarantined));
++				(sub.unwrap_or_default(), Some(fetched))
++			}
++		} else {
++			(Subreddit::default(), None)
++		}
++	} else {
++		// Multireddit, all, popular
++		(
++			Subreddit {
++				name: sub_name.clone(),
++				..Subreddit::default()
++			},
++			None,
++		)
++	};
++
++	// Return landing page if this post if this is NSFW community but the user
++	// has disabled the display of NSFW content or if the instance is SFW-only.
++	if sub.nsfw && should_be_nsfw_gated(&req, &req_url) {
++		return Ok(nsfw_landing(req, req_url).await.unwrap_or_default());
++	}
+ 
+ 	// If all requested subs are filtered, we don't need to fetch posts.
+-	if sub_name.split('+').all(|s| filters.contains(s)) {
++	if all_filtered {
+ 		Ok(template(&SubredditTemplate {
+ 			sub,
+ 			posts: Vec::new(),
+@@ -166,7 +188,10 @@ pub async fn community(req: Request<Body>) -> Result<Response<Body>, String> {
+ 		}))
+ 	} else {
+ 		let asked = format!("/r/{sub_name}/{sort}");
+-		let mut fetched = Post::fetch_from(&path, quarantined).await;
++		let mut fetched = match prefetched {
++			Some(fetched) => fetched,
++			None => Post::fetch_from(&path, quarantined).await,
++		};
+ 		let first_page = param(&path, "after").unwrap_or_default().is_empty();
+ 		let nothing = fetched.as_ref().map_or(true, |(posts, ..)| posts.is_empty());
+ 		if nothing && first_page && (2..=MAX_CHECKED_MEMBERS).contains(&sub_name.split('+').count()) {

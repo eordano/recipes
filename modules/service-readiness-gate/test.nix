@@ -33,12 +33,38 @@ pkgs.testers.runNixOSTest {
         };
       };
 
+      systemd.services.late-dependency = {
+        description = "Dependency that listens only after its gate's first deadline";
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.ExecStart = "${lib.getExe pkgs.bash} -c 'sleep 20; exec ${lib.getExe pkgs.python3} -m http.server 8098 --bind 127.0.0.1'";
+      };
+
+      systemd.services.late-consumer = {
+        description = "Fails on its own check until the late dependency answers";
+        wantedBy = [ "multi-user.target" ];
+        unitConfig.StartLimitIntervalSec = 0;
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          Restart = "on-failure";
+          RestartSec = 1;
+          ExecStart = "${lib.getExe pkgs.bash} -c '${lib.getExe pkgs.curl} -sf -o /dev/null --max-time 2 http://127.0.0.1:8098/ && touch /tmp/late-consumer-ok'";
+        };
+      };
+
       modules.services.readiness-gates = {
         slow-dependency = {
           http = "http://127.0.0.1:8099/";
           after = [ "slow-dependency.service" ];
           timeoutSeconds = 60;
           requiredBy = [ "consumer.service" ];
+        };
+
+        late-dependency = {
+          http = "http://127.0.0.1:8098/";
+          after = [ "late-dependency.service" ];
+          timeoutSeconds = 3;
+          awaitedBy = [ "late-consumer.service" ];
         };
 
         never = {
@@ -65,8 +91,17 @@ pkgs.testers.runNixOSTest {
     # failed; reaching here means it was actually held back.
     machine.succeed("systemctl show consumer.service -p Requires --value | grep -q slow-dependency-ready")
 
+    machine.wait_until_succeeds("systemctl is-active late-dependency-ready.service", timeout=120)
+    machine.wait_until_succeeds("systemctl is-active late-consumer.service", timeout=120)
+    machine.succeed("test -e /tmp/late-consumer-ok")
+    machine.succeed('test "$(systemctl show late-dependency-ready.service -p NRestarts --value)" -ge 1')
+    machine.succeed('test "$(systemctl show late-consumer.service -p NRestarts --value)" -ge 1')
+    machine.succeed("systemctl show late-consumer.service -p Wants --value | grep -q late-dependency-ready")
+    machine.fail("systemctl show late-consumer.service -p Requires --value | grep -q late-dependency-ready")
+
     # A gate that cannot pass must fail, and must stop its consumer running.
     machine.wait_until_fails("systemctl is-active never-ready.service")
+    machine.wait_until_succeeds('test "$(systemctl show never-ready.service -p NRestarts --value)" -ge 1', timeout=60)
     machine.fail("test -e /tmp/blocked-ran")
     machine.fail("systemctl is-active blocked-consumer.service")
   '';

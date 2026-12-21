@@ -49,12 +49,20 @@ let
         set -euo pipefail
 
         deadline=$(( SECONDS + ${toString gate.timeoutSeconds} ))
+        attempt=0
         until ${probeCommand name gate}; do
           if [ "$SECONDS" -ge "$deadline" ]; then
             echo "readiness gate '${name}': not ready after ${toString gate.timeoutSeconds}s" >&2
             exit 1
           fi
-          sleep ${toString gate.intervalSeconds}
+          attempt=$(( attempt + 1 ))
+          if [ "$attempt" -le 5 ]; then
+            sleep 0.2
+          elif [ "$attempt" -le 10 ]; then
+            sleep 0.5
+          else
+            sleep ${toString gate.intervalSeconds}
+          fi
         done
         echo "readiness gate '${name}': ready"
       '';
@@ -98,9 +106,10 @@ let
           type = types.ints.positive;
           default = 120;
           description = ''
-            Give up after this long. The gate then fails, which is the point:
-            a dependent held back by a failed gate is far easier to diagnose
-            than one restarting forever against something that never arrived.
+            One attempt gives up after this long and the gate fails, so that
+            the boot does not wait for it for ever. systemd starts the gate
+            again 10 seconds later (`Restart=on-failure`, no start limit), and
+            does so until the probe passes.
           '';
         };
 
@@ -123,14 +132,35 @@ let
           description = "Units the gate pulls in and depends on.";
         };
 
-        requiredBy = mkOption {
+        awaitedBy = mkOption {
           type = types.listOf types.str;
           default = [ ];
           example = [ "garage-init.service" ];
           description = ''
-            Units that must not start until this gate has passed. Each gets
+            Units that wait for this gate and then start, whether it passed or
+            failed. Each gets `Wants=` and `After=` the gate. A unit here must
+            check the dependency itself, fail when it is not ready, and carry
+            `Restart=on-failure` with `StartLimitIntervalSec=0`: after a
+            failed attempt of the gate the unit fails on its own check and
+            systemd starts it again, so it comes up without a person once the
+            dependency answers.
+          '';
+        };
+
+        requiredBy = mkOption {
+          type = types.listOf types.str;
+          default = [ ];
+          example = [ "one-shot-migration.service" ];
+          description = ''
+            Units that must never start unless this gate has passed. Each gets
             `Requires=` and `After=` the gate, so a failed probe blocks them
             rather than letting them start against an unready dependency.
+
+            The block is final. systemd fails such a unit with the result
+            `dependency`, which `Restart=` does not cover, and a later attempt
+            of the gate that passes does not start it. Something else must
+            start the unit again: a timer, another unit or a person. Use
+            `awaitedBy` for a unit that can check the dependency itself.
           '';
         };
 
@@ -164,14 +194,15 @@ in
       step that silently does nothing and still reports success.
 
       A gate is a oneshot that polls until the dependency actually answers, so
-      dependents can take a hard `Requires=` on something meaningful.
+      dependents can order themselves after something meaningful. One attempt
+      has a deadline; a failed gate is started again until it passes.
     '';
     example = lib.literalExpression ''
       {
         garage = {
           http = "http://127.0.0.1:3903/health";
           after = [ "garage.service" ];
-          requiredBy = [ "garage-init.service" ];
+          awaitedBy = [ "garage-init.service" ];
         };
       }
     '';
@@ -185,10 +216,13 @@ in
           nameValuePair "${name}-ready" {
             description = "Wait until ${name} is ready";
             inherit (gate) after requires wantedBy;
+            unitConfig.StartLimitIntervalSec = 0;
             serviceConfig = {
               Type = "oneshot";
               RemainAfterExit = true;
               ExecStart = lib.getExe (waitScript name gate);
+              Restart = "on-failure";
+              RestartSec = 10;
             };
           }
         ) cfg)
@@ -202,6 +236,12 @@ in
               after = [ (gateUnit name) ];
             };
           }) gate.requiredBy
+          ++ map (consumer: {
+            ${lib.removeSuffix ".service" consumer} = {
+              wants = [ (gateUnit name) ];
+              after = [ (gateUnit name) ];
+            };
+          }) gate.awaitedBy
         ) cfg
       )
     );

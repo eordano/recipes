@@ -106,8 +106,6 @@ in
     inherit (attrs) group dnsProvider;
     environmentFile = attrs.credentialsFile;
 
-    dnsPropagationCheck = true;
-
     extraDomainNames = (lib.optional attrs.wildcard "*.${domain}") ++ attrs.extraDomainNames;
 
     extraLegoFlags =

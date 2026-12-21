@@ -17,6 +17,7 @@ let
   metadataDir = "${dirOf dataDir}/meta";
 
   isMultiNode = cfg.replicationFactor > 1;
+  quorum = (cfg.replicationFactor / 2) + 1;
 
   mountUnits = cfg.requiresMounts;
 in
@@ -397,20 +398,30 @@ in
             cfg.package
             pkgs.jq
             pkgs.coreutils
+            pkgs.gawk
           ];
 
           script = ''
             set -e
 
-            if ! garage status 2>/dev/null; then
+            if ! GARAGE_STATUS=$(garage status 2>/dev/null); then
               echo "ERROR: Garage service is not running or not ready"
               exit 1
             fi
+            echo "$GARAGE_STATUS"
+            ${lib.optionalString isMultiNode ''
+              HEALTHY_NODES=$(echo "$GARAGE_STATUS" | awk '/==== HEALTHY NODES ====/{h=1; next} /====/{h=0} h && /^[0-9a-f]{16} /{c++} END{print c + 0}')
+              if [ "$HEALTHY_NODES" -lt ${toString quorum} ]; then
+                echo "ERROR: $HEALTHY_NODES healthy Garage nodes, ${toString quorum} needed; changing nothing"
+                exit 1
+              fi
+            ''}
 
             LAYOUT_STATUS=$(garage layout show 2>&1 || true)
 
             SELF_ID=$(garage node id -q 2>/dev/null | cut -d@ -f1 | cut -c1-16 || true)
 
+            LAYOUT_CHANGED=0
             if echo "$LAYOUT_STATUS" | grep -q "No nodes currently have a role"; then
               ${
                 if isMultiNode then
@@ -438,6 +449,7 @@ in
                       NEW_VERSION=$((CURRENT_VERSION + 1))
                       echo "Applying layout version $NEW_VERSION"
                       garage layout apply --version "$NEW_VERSION"
+                      LAYOUT_CHANGED=1
                     fi
                   ''
               }
@@ -448,6 +460,7 @@ in
               NEW_VERSION=$((CURRENT_VERSION + 1))
               echo "Applying staged changes with version $NEW_VERSION"
               garage layout apply --version "$NEW_VERSION"
+              LAYOUT_CHANGED=1
             elif [ -n "$SELF_ID" ] && ! echo "$LAYOUT_STATUS" | grep -q "$SELF_ID"; then
               ${
                 if cfg.assignLayoutRole then
@@ -459,6 +472,7 @@ in
                     NEW_VERSION=$((CURRENT_VERSION + 1))
                     echo "Applying layout version $NEW_VERSION"
                     garage layout apply --version "$NEW_VERSION"
+                    LAYOUT_CHANGED=1
                   ''
                 else
                   ''
@@ -469,6 +483,28 @@ in
               echo "Layout already configured, skipping..."
             fi
 
+            STAMP_FILE="${metadataDir}/.garage-init-stamp"
+            DESIRED_STAMP=$(
+              {
+                printf 'self=%s\n' "$SELF_ID"
+                ${concatMapStrings (bucket: ''
+                  printf 'bucket=%s\n' ${lib.escapeShellArg bucket}
+                '') cfg.ensureBuckets}
+                ${concatMapStrings (access: ''
+                  printf 'access=%s:%s:%s:%s\n' \
+                                    ${lib.escapeShellArg access.key} \
+                                    ${lib.escapeShellArg access.bucket} \
+                                    ${lib.escapeShellArg (concatStringsSep "," access.permissions)} \
+                                    "$(cat ${lib.escapeShellArg access.accessKeyFile})"
+                '') cfg.ensureAccess}
+              } | sha256sum | cut -d' ' -f1
+            )
+
+            if [ "$LAYOUT_CHANGED" = "0" ] && [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE" 2>/dev/null)" = "$DESIRED_STAMP" ]; then
+              echo "Buckets and access rules already reconciled (stamp matches), skipping RPCs."
+              exit 0
+            fi
+
             ${concatMapStrings (bucket: ''
               echo "Checking bucket: ${bucket}"
               if garage bucket info ${bucket} >/dev/null 2>&1; then
@@ -477,6 +513,7 @@ in
                 echo "Creating bucket: ${bucket}"
                 garage bucket create ${bucket} || {
                   echo "Failed to create bucket ${bucket}, it may already exist"
+                  garage bucket info ${bucket} >/dev/null 2>&1 || exit 1
                 }
               fi
             '') cfg.ensureBuckets}
@@ -500,14 +537,20 @@ in
                 ${concatMapStrings (perm: "--${perm} ") access.permissions} \
                 --key "$ACCESS_KEY"
             '') cfg.ensureAccess}
+
+            printf '%s\n' "$DESIRED_STAMP" > "$STAMP_FILE.tmp" && mv -f "$STAMP_FILE.tmp" "$STAMP_FILE"
           '';
 
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;
+            TimeoutStartSec = "120s";
             User = cfg.user;
             Group = cfg.group;
+            Restart = "on-failure";
+            RestartSec = 10;
           };
+          unitConfig.StartLimitIntervalSec = 0;
         };
       };
     };

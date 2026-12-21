@@ -116,7 +116,6 @@ pkgs.testers.runNixOSTest {
       boot.loader.timeout = 0;
 
       boot.initrd.systemd = {
-        enable = true;
         emergencyAccess = true;
       };
       boot.supportedFilesystems = [ "zfs" ];

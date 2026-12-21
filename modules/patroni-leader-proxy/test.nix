@@ -328,12 +328,40 @@ let
     nodes.alpha = "10.9.0.11";
   };
 
+  preferredCfg = evalHaproxyConfig {
+    enable = true;
+    nodes = {
+      alpha = "10.9.0.11";
+      beta = "10.9.0.12";
+      gamma = "10.9.0.13";
+    };
+    readPort = 16433;
+    readPreference = [
+      "gamma"
+      "ghost"
+      "alpha"
+    ];
+  };
+
+  unboundedCfg = evalHaproxyConfig {
+    enable = true;
+    nodes = {
+      alpha = "10.9.0.11";
+      beta = "10.9.0.12";
+    };
+    readPort = 16433;
+    readMaxLag = null;
+  };
+
+  roPool = cfg: builtins.elemAt (lib.splitString "listen patroni-ro" cfg) 1;
+
   occurrences = needle: hay: (builtins.length (lib.splitString needle hay)) - 1;
 
   cfgChecks = [
     {
-      ok = occurrences "default-server init-state down inter 11s fall 7 rise 3" tunedCfg == 2;
-      msg = "checkInter/checkFall/checkRise are not in BOTH pools' default-server line";
+      ok =
+        occurrences "default-server init-state down inter 11s fastinter 500ms fall 7 rise 3" tunedCfg == 2;
+      msg = "checkInter/checkFastInter/checkFall/checkRise are not in BOTH pools' default-server line";
     }
     {
       ok = !(lib.hasInfix "fall 5 rise 2" tunedCfg);
@@ -372,8 +400,8 @@ let
       msg = "a pool no longer requires 200 from the role endpoint";
     }
     {
-      ok = lib.hasInfix "default-server init-state down inter 5s fall 5 rise 2" defaultCfg;
-      msg = "the documented WAN-tolerant defaults (inter 5s fall 5 rise 2) changed";
+      ok = lib.hasInfix "default-server init-state down inter 5s fastinter 500ms fall 5 rise 2" defaultCfg;
+      msg = "the documented WAN-tolerant defaults (inter 5s fastinter 500ms fall 5 rise 2) changed";
     }
     {
       ok = occurrences "init-state down" defaultCfg == occurrences "default-server" defaultCfg;
@@ -394,6 +422,40 @@ let
     {
       ok = lib.hasInfix "balance roundrobin" tunedCfg;
       msg = "the read pool no longer round-robins";
+    }
+    {
+      ok =
+        lib.hasInfix "uri /read-only" (roPool preferredCfg)
+        && !(lib.hasInfix "uri /replica" (roPool preferredCfg));
+      msg = "with readPreference the read pool must accept the leader too (/read-only)";
+    }
+    {
+      ok =
+        lib.hasInfix "uri /replica?lag=64MB\n" tunedCfg
+        && lib.hasInfix "uri /read-only?lag=64MB\n" (roPool preferredCfg);
+      msg = "the read pool's health check lost its default ?lag=64MB bound; Patroni answers 200 for a replica that stopped receiving WAL days ago";
+    }
+    {
+      ok = lib.hasInfix "uri /replica\n" (roPool unboundedCfg) && !(lib.hasInfix "?lag=" unboundedCfg);
+      msg = "readMaxLag = null must send the bare /replica URI";
+    }
+    {
+      ok = !(lib.hasInfix "?lag=" (builtins.elemAt (lib.splitString "listen patroni-ro" tunedCfg) 0));
+      msg = "readMaxLag leaked into the read-write pool's /primary check";
+    }
+    {
+      ok = lib.hasInfix (lib.concatStringsSep "\n        " [
+        "server gamma 10.9.0.13:5432 check port 8008"
+        "server alpha 10.9.0.11:5432 check port 8008 backup"
+        "server beta 10.9.0.12:5432 check port 8008 backup"
+      ]) (roPool preferredCfg);
+      msg = "readPreference must order the read pool (gamma first, then alpha, then the rest as backups; unknown names skipped)";
+    }
+    {
+      ok = lib.hasInfix "server alpha 10.9.0.11:5432 check port 8008\n" (
+        builtins.elemAt (lib.splitString "listen patroni-ro" preferredCfg) 0
+      );
+      msg = "readPreference must not touch the read-write pool";
     }
   ];
 

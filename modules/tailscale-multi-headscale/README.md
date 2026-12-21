@@ -101,6 +101,21 @@ being enabled -- so plain clients pay nothing.
 - Idempotent, drift-tolerant init -- the init script only forces a re-auth
   when the daemon reports it isn't logged in, so routine activations don't churn
   the session.
+- `tailscale-init` starts again by itself -- the unit is a oneshot with a 60 s
+  start timeout, so a boot with no network ends in a failed start. It has
+  `Restart=on-failure`, `RestartSec=30` and no start limit: systemd starts it
+  again every 30 s, and the unit is active once the control server answers,
+  instead of staying failed until someone restarts it.
+- The status wait at the start of the init script stays, although `tailscaled`
+  is `Type=notify` -- `READY=1` says the daemon answers on its socket, and
+  `BackendState` still reads `NoState` after that, until the control server has
+  answered, so the script must not read the state once and decide.
+- A registered node is never re-registered because the control server is slow --
+  `--force-reauth` makes a new node. The script forces it when the daemon says
+  `NeedsLogin`, and on `NoState` only when the status shows no node key
+  (`HaveNodeKey`). A node that holds a key and still reads `NoState` after the
+  wait (a boot with no network, a control server that is down) gets a plain
+  `tailscale up` and reconnects as itself when the server answers.
 
 ## Usage
 

@@ -61,12 +61,16 @@ in
         };
         useStaleCache = lib.mkOption {
           type = lib.types.bool;
-          default = false;
+          default = true;
           description = "Serve expired cache entries when the upstream is unreachable (dnsmasq --use-stale-cache). Keeps popular names resolving instantly during WAN outages/bufferbloat instead of failing.";
         };
       };
       openFirewall = lib.mkEnableOption "opening the firewall port (per interface in dnsmasq.bindInterfaces, excluding lo; on every interface when that list is empty)";
-      dnscryptCache = lib.mkEnableOption "dnscrypt-proxy's own in-process DNS cache (a second cache layer in front of the WAN, on top of dnsmasq)";
+      dnscryptCache = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Enable dnscrypt-proxy's own in-process DNS cache (a second cache layer in front of the WAN, on top of dnsmasq).";
+      };
       doh = lib.mkEnableOption "DNS over HTTPS support";
       dohPort = lib.mkOption {
         type = lib.types.port;
@@ -105,25 +109,15 @@ in
         example = lib.literalExpression "[ inputs.dnscrypt-resolvers-official ]";
         description = "Pinned copies of DNSCrypt's public-resolvers.md. When non-empty, the stamp for each name in serverNames is extracted from these files at build time and written as a `static` server entry, and the runtime `sources.public-resolvers` block is dropped entirely -- dnscrypt-proxy then never fetches a resolver list over the network and keeps no list state under /var/lib. Lists are searched in order, so a second mirror can fill a gap in the first. Evaluation fails if a configured serverName appears in none of them. The tradeoff: a stamp freezes a resolver's address and public key, so a resolver that rotates keys needs these files re-pinned; leave this empty to keep the upstream refresh-and-minisign-verify behaviour.";
       };
-      serverNames =
-        let
-          timezone = if config.time.timeZone or null != null then config.time.timeZone else "UTC";
-          regionalServers =
-            if lib.hasPrefix "America/" timezone then
-              [ "dnscry.pt-miami-ipv4" ]
-            else if lib.hasPrefix "Europe/" timezone then
-              [ "cs-berlin" ]
-            else
-              [ "doh-crypto-sx" ];
-        in
-        lib.mkOption {
-          type = lib.types.listOf lib.types.str;
-          default = regionalServers ++ [
-            "cloudflare"
-            "google"
-          ];
-          description = "Names of the dnscrypt resolvers to use. Defaults to a server chosen by timezone with cloudflare and google as fallbacks.";
-        };
+      serverNames = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [
+          "cloudflare"
+          "google"
+          "quad9-doh-ip4-port443-nofilter-pri"
+        ];
+        description = "Names of the dnscrypt resolvers to use. Defaults to global anycast DoH resolvers (low-RTT from every continent, avoiding single-host European fallbacks on UTC/null-timezone hosts).";
+      };
     };
   };
   config = lib.mkIf cfg.enable {

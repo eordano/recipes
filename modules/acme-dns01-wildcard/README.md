@@ -49,12 +49,15 @@ the same underlying toggle under two names, so this is a pure rename with **no
 behaviour change** -- nothing about issuance, propagation waiting, or resolver
 pinning differs. This module emits the current name.
 
-Note that the module never touches the native `dnsPropagationCheck` option to
-achieve this: it hardcodes `dnsPropagationCheck = true` at the
-`security.acme.certs` level and always drives the disable through its own
-`extraLegoFlags`.
+Note that the module never sets nixpkgs' native propagation options to achieve
+this: it leaves them at their defaults (lego's authoritative check on; on
+nixpkgs that split `dnsPropagationCheck`, `dnsAuthoritativePropagationCheck`
+on and `dnsRecursivePropagationCheck` off) and always drives the disable
+through its own `extraLegoFlags`. Setting the old `dnsPropagationCheck` is an
+evaluation error on the split nixpkgs, and setting the new ones is one on the
+older nixpkgs, so the defaults are the only spelling both accept.
 
-`dnsPropagationCheck` stays on -- you still want lego to wait until the
+The authoritative check stays on -- you still want lego to wait until the
 record is visible before validation, or Let's Encrypt races ahead and fails.
 The flags change how that check looks up the record, not whether it waits.
 

@@ -5,13 +5,13 @@
 }:
 buildGoLatestModule rec {
   pname = "bbolt-cli";
-  version = "1.5.0";
+  version = "1.5.1";
 
   src = fetchFromGitHub {
     owner = "etcd-io";
     repo = "bbolt";
     rev = "v${version}";
-    hash = "sha256-y48QXeffXBNBEsScMTSWQnXVG7xCZEAbAGKyfzl9m4Q=";
+    hash = "sha256-90ZNaGSsGbi7nncXSl4tg+zkJCTvdMc2uPvmqNnE4Hs=";
   };
 
   vendorHash = "sha256-Tp6IINFK8SR2AIqEeMP3qK2f90EpLPMibFATG3j9VKs=";

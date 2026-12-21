@@ -23,7 +23,7 @@ let
             options.home = {
               homeDirectory = lib.mkOption {
                 type = lib.types.str;
-                default = "/home/test";
+                default = "/home/alice";
               };
               activation = lib.mkOption {
                 type = lib.types.attrsOf lib.types.anything;

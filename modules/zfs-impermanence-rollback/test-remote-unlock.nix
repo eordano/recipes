@@ -20,10 +20,7 @@ pkgs.testers.runNixOSTest {
         boot.loader.efi.canTouchEfiVariables = true;
         boot.loader.timeout = 0;
 
-        boot.initrd.systemd = {
-          enable = true;
-          emergencyAccess = true;
-        };
+        boot.initrd.systemd.emergencyAccess = true;
         boot.supportedFilesystems = [ "zfs" ];
         networking.hostId = "deadbeef";
         boot.zfs.devNodes = "/dev/disk/by-uuid";

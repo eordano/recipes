@@ -34,20 +34,25 @@ in
         ln -sf "$SSH_AUTH_SOCK" "${sock}"
     end
     if test -L "${sock}"
-        env SSH_AUTH_SOCK=${sock} ${timeout} 1 ssh-add -l >/dev/null 2>&1
-        if test $status -gt 1
-            set -l __socks ${dir}/s.*
-            if set -q __socks[1]
-                for __s in (command ls -t $__socks 2>/dev/null)
-                    env SSH_AUTH_SOCK=$__s ${timeout} 1 ssh-add -l >/dev/null 2>&1
-                    if test $status -le 1
-                        ln -sf $__s "${sock}"
-                        break
-                    end
-                end
-            end
-        end
         set -gx SSH_AUTH_SOCK "${sock}"
+        sh -c '
+          if [ -S "${sock}" ]; then
+            SSH_AUTH_SOCK="${sock}" ${timeout} 1 ssh-add -l >/dev/null 2>&1
+            rc=$?
+          else
+            rc=2
+          fi
+          if [ "$rc" -gt 1 ]; then
+            for __s in $(command ls -t ${dir}/s.* 2>/dev/null); do
+              SSH_AUTH_SOCK="$__s" ${timeout} 1 ssh-add -l >/dev/null 2>&1
+              if [ $? -le 1 ]; then
+                ln -sf "$__s" "${sock}"
+                break
+              fi
+            done
+          fi
+        ' >/dev/null 2>&1 &
+        disown 2>/dev/null
     end
   '';
 

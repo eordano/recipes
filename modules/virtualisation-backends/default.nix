@@ -90,7 +90,7 @@ in
       programs.dconf.enable = true;
       environment.systemPackages = with pkgs; [
         virt-manager
-        qemu
+        config.virtualisation.libvirtd.qemu.package
         virtiofsd
         libvirt
       ];

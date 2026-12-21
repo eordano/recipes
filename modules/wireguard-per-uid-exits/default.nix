@@ -167,6 +167,81 @@ let
     bring_up
   '';
 
+  dynamicSetup = l: ''
+    set -euo pipefail
+
+    IFACE_FILE="${l.exit.dynamicRelays.interfaceFile}"
+    RUN="${l.runDir}"
+    IFACE="${l.iface}"
+
+    if [ ! -s "$IFACE_FILE" ]; then
+      echo "interface file missing or empty: $IFACE_FILE" >&2
+      exit 1
+    fi
+
+    IFACE_RAW=$(tr -d '\r' < "$IFACE_FILE")
+    PRIVKEY=$(printf '%s\n' "$IFACE_RAW" | grep -oP 'PrivateKey\s*=\s*\K.*' | head -1 | tr -d ' \t')
+    ADDRESSES=$(printf '%s\n' "$IFACE_RAW" | grep -oP 'Address\s*=\s*\K.*' | head -1 | tr -d ' \t')
+    if [ -z "$PRIVKEY" ] || [ -z "$ADDRESSES" ]; then
+      echo "interface file $IFACE_FILE must define PrivateKey and Address" >&2
+      exit 1
+    fi
+
+    RELAYS_JSON=""
+    ${lib.optionalString (l.exit.dynamicRelays.relayListFile != null) ''
+      if [ -s "${l.exit.dynamicRelays.relayListFile}" ]; then
+        RELAYS_JSON=$(cat "${l.exit.dynamicRelays.relayListFile}")
+      fi
+    ''}
+    ${lib.optionalString (l.exit.dynamicRelays.relayListUrl != null) ''
+      if [ -z "$RELAYS_JSON" ]; then
+        RELAYS_JSON=$(curl -fsS -m 20 "${l.exit.dynamicRelays.relayListUrl}" || true)
+      fi
+    ''}
+
+    if [ -z "$RELAYS_JSON" ]; then
+      echo "no relay list available for ${l.name}" >&2
+      exit 1
+    fi
+
+    CANDIDATES=""
+    while IFS=' ' read -r rhost rendpoint rpub; do
+      [ -n "$rhost" ] && [ -n "$rendpoint" ] && [ -n "$rpub" ] || continue
+      matched=0
+      ${lib.concatMapStringsSep "\n      " (pattern: ''
+        case "$rhost" in
+          ${pattern}) matched=1 ;;
+        esac
+      '') l.exit.dynamicRelays.select}
+      if [ "$matched" = 1 ]; then
+        CANDIDATES="$CANDIDATES$rhost $rendpoint $rpub"$'\n'
+      fi
+    done < <(printf '%s' "$RELAYS_JSON" | jq -r '${l.exit.dynamicRelays.relayListJq}')
+
+    CANDIDATES=$(printf '%s' "$CANDIDATES" | sed '/^$/d')
+    if [ -z "$CANDIDATES" ]; then
+      echo "no active relays matched ${toString l.exit.dynamicRelays.select}" >&2
+      exit 1
+    fi
+  '';
+
+  dynamicLoop = l: ''
+    CHOSEN=""
+    while IFS=' ' read -r rhost rendpoint rpub; do
+      [ -n "$rhost" ] || continue
+      CHOSEN="$rhost"
+      echo "selected ${cfg.providerLabel} relay: $CHOSEN ($rendpoint)"
+      CONF=$(printf '[Interface]\nPrivateKey = %s\nAddress = %s\n\n[Peer]\nPublicKey = %s\nEndpoint = %s\n' \
+        "$PRIVKEY" "$ADDRESSES" "$rpub" "$rendpoint")
+      bring_up
+      if wait_handshake ${toString l.exit.dynamicRelays.handshakeTimeout}; then
+        exit 0
+      fi
+      echo "no handshake from $CHOSEN within ${toString l.exit.dynamicRelays.handshakeTimeout}s; trying the next relay" >&2
+    done < <(printf '%s\n' "$CANDIDATES" | shuf)
+    echo "every relay candidate failed to handshake; leaving $CHOSEN configured for the watchdog to re-roll" >&2
+  '';
+
   bundleSetup = l: ''
     set -euo pipefail
 
@@ -226,11 +301,25 @@ let
 
   setupScript =
     l:
-    (if l.exit.configBundle != null then bundleSetup l else fileSetup l)
+    (
+      if l.exit.configBundle != null then
+        bundleSetup l
+      else if l.exit.dynamicRelays != null then
+        dynamicSetup l
+      else
+        fileSetup l
+    )
     + "\n"
     + setupTail l
     + "\n"
-    + (if l.exit.configBundle != null then bundleLoop l else fileOnce l);
+    + (
+      if l.exit.configBundle != null then
+        bundleLoop l
+      else if l.exit.dynamicRelays != null then
+        dynamicLoop l
+      else
+        fileOnce l
+    );
 
   pinOpts = _: {
     options = {
@@ -371,6 +460,56 @@ let
                   initiate immediately, so a live server answers within a
                   couple of seconds.
                 '';
+              };
+            };
+          }
+        );
+      };
+
+      dynamicRelays = lib.mkOption {
+        default = null;
+        description = ''
+          Alternative to `configFile` and `configBundle`: synthesize WireGuard
+          peer configs at runtime from a single account `[Interface]` file
+          (`PrivateKey` and `Address`) plus a provider relay list JSON (either
+          staged on disk by the host or fetched from a URL). Prevents retired
+          server zips from stranding tunnels.
+        '';
+        type = lib.types.nullOr (
+          lib.types.submodule {
+            options = {
+              interfaceFile = lib.mkOption {
+                type = lib.types.str;
+                example = "/var/lib/fp-secrets/mullvad-interface.conf";
+                description = "Runtime path to a file defining `[Interface]` `PrivateKey` and `Address`. `types.str` to keep keys out of the Nix store.";
+              };
+              relayListFile = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "/var/lib/fp-secrets/mullvad-relays.json";
+                description = "Optional path to a host-staged JSON relay list, checked before `relayListUrl` so kill-switched guests need no direct API egress.";
+              };
+              relayListUrl = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "https://api.mullvad.net/www/relays/all/";
+                description = "Fallback URL to fetch the provider relay list JSON when `relayListFile` is unset or empty.";
+              };
+              relayListJq = lib.mkOption {
+                type = lib.types.str;
+                default = ''.[] | select(.type == "wireguard" and .active and .ipv4_addr_in and .pubkey) | "\(.hostname) \(.ipv4_addr_in):51820 \(.pubkey)"'';
+                description = "jq program turning the relay list JSON into `<hostname> <endpoint> <pubkey>` lines.";
+              };
+              select = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [ "*" ];
+                example = [ "de-dus-*" ];
+                description = "Shell glob patterns matched against relay hostnames.";
+              };
+              handshakeTimeout = lib.mkOption {
+                type = lib.types.int;
+                default = 12;
+                description = "Seconds to wait for the first handshake before trying the next relay.";
               };
             };
           }
@@ -679,8 +818,13 @@ in
           message = "services.wireguardExits: interface '${l.iface}' exceeds the 15-character IFNAMSIZ limit; shorten the exit name '${l.name}' or the interfacePrefix.";
         }) exits
         ++ map (l: {
-          assertion = (l.exit.configFile == null) != (l.exit.configBundle == null);
-          message = "services.wireguardExits.exits.${l.name}: set exactly one of configFile or configBundle.";
+          assertion =
+            lib.count (x: x != null) [
+              l.exit.configFile
+              l.exit.configBundle
+              l.exit.dynamicRelays
+            ] == 1;
+          message = "services.wireguardExits.exits.${l.name}: set exactly one of configFile, configBundle, or dynamicRelays.";
         }) exits
         ++ map (l: {
           assertion = !l.exit.socksRelay.enable || l.exit.socksRelay.port != null;
@@ -758,16 +902,21 @@ in
 
               path =
                 lib.optional (l.exit.configBundle != null) pkgs.unzip
-                ++ lib.optionals (l.exit.configBundle != null && l.exit.configBundle.activeListUrl != null) [
-                  pkgs.curl
-                  pkgs.jq
-                ]
+                ++ lib.optionals (
+                  (l.exit.configBundle != null && l.exit.configBundle.activeListUrl != null)
+                  || (l.exit.dynamicRelays != null && l.exit.dynamicRelays.relayListUrl != null)
+                ) [ pkgs.curl ]
+                ++ lib.optionals (
+                  (l.exit.configBundle != null && l.exit.configBundle.activeListUrl != null)
+                  || l.exit.dynamicRelays != null
+                ) [ pkgs.jq ]
                 ++ (with pkgs; [
                   coreutils
                   wireguard-tools
                   iproute2
                   gawk
                   gnugrep
+                  gnused
                 ]);
 
               serviceConfig = {

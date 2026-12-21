@@ -322,11 +322,12 @@ in
 
         bootstrap = {
           dcs = {
-            ttl = 30;
+            ttl = 60;
             loop_wait = 10;
             retry_timeout = 20;
             maximum_lag_on_failover = 1048576;
             failsafe_mode = true;
+            member_slots_ttl = 86400;
             postgresql = {
               use_pg_rewind = true;
               use_slots = true;
@@ -336,6 +337,8 @@ in
                 hot_standby = "on";
                 max_wal_senders = 10;
                 max_replication_slots = 10;
+                wal_keep_size = "4GB";
+                max_slot_wal_keep_size = "8GB";
                 tcp_keepalives_idle = 300;
                 tcp_keepalives_interval = 60;
               };

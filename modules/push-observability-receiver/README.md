@@ -304,5 +304,5 @@ The same release made Grafana Live check the request Origin against
 `root_url`, whose default is `http://<domain>:3000/`; behind nginx the browser
 arrives as `https://<domain>`, and the dashboard showed "origin not allowed".
 The `rootUrl` option sets it; `enableNginx` fills it from the module's own
-vhost, and a wrapper that runs its own reverse proxy (colmena's
-`modules.services.upstream-logs`) passes the URL of that vhost.
+vhost, and a wrapper that runs its own reverse proxy passes the URL of that
+vhost.

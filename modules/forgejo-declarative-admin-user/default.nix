@@ -21,18 +21,28 @@ let
     }:$PATH
 
     PW=$(cat ${lib.escapeShellArg cfg.passwordFile})
+    READY_URL=${lib.escapeShellArg cfg.readyUrl}
 
     echo "Waiting for Forgejo to answer ${cfg.readyUrl} ..."
-    for i in $(seq 1 ${toString cfg.readyTimeoutSec}); do
+    for i in $(seq 1 ${toString (cfg.readyTimeoutSec * 5)}); do
       if curl -sf -o /dev/null ${readyCurlArgs}${lib.escapeShellArg cfg.readyUrl}; then
         echo "Forgejo is up."
         break
       fi
-      sleep 1
+      sleep 0.2
     done
     if ! curl -sf -o /dev/null ${readyCurlArgs}${lib.escapeShellArg cfg.readyUrl}; then
       echo "Forgejo did not become ready in ${toString cfg.readyTimeoutSec}s -- aborting bootstrap."
       exit 1
+    fi
+
+    # Fast path: if the user already authenticates against Forgejo's HTTP API
+    # with the current password, skip both slow CLI calls (create + change-password).
+    AUTH_BASE=''${READY_URL%%/api/v1/*}
+    if curl -sf -o /dev/null -u ${lib.escapeShellArg cfg.username}:"$PW" \
+      ${readyCurlArgs}"$AUTH_BASE/api/v1/user"; then
+      echo "forgejo-admin-user: '${cfg.username}' already configured with current password, skipping CLI."
+      exit 0
     fi
 
     # Idempotent create. `|| true` because forgejo errors on "already exists";
@@ -176,6 +186,7 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        TimeoutStartSec = "${toString (cfg.readyTimeoutSec + 60)}s";
         Restart = "on-failure";
         RestartSec = 10;
         User = cfg.serviceUser;

@@ -161,7 +161,7 @@ if [ -d /var/lib/boot-recovery ]; then
     /var/lib/boot-recovery/recovery-shell-init.conf \
     /boot/loader/entries/recovery-shell-init.conf
 fi
-.../rsync -a --delete /boot/ /boot-mirror/
+.../rsync -a --checksum --delete /boot/ /boot-mirror/
 ```
 
 The restore is unconditional-per-deploy, not one-shot: it re-lays the files
@@ -180,6 +180,11 @@ Order matters twice over:
   partition, and from then on rsync fails mid-copy and the mirror silently
   diverges from the primary. A mirror you cannot trust is worse than none,
   because you will try to boot it.
+- `--checksum` is required on FAT32. FAT32 has 2-second mtime granularity, and
+  files like `loader/loader.conf` (`default nixos-generation-N.conf`) keep the
+  exact same byte length across generations; without `--checksum`, two installs
+  within 2 seconds leave the mirror's `loader.conf` pointing at a deleted
+  generation.
 
 The trailing slashes are load-bearing: `rsync -a src/ dst/` copies the
 contents of `src`; `rsync -a src dst/` creates `dst/src`. The module always
@@ -273,7 +278,7 @@ partition. The mirror is never registered: it is a passive replica that
 systemd-boot has never heard of.
 
 What makes it bootable anyway is that `bootctl install` also writes the
-removable-media fallback, `EFI/BOOT/BOOTX64.EFI` -- and `rsync -a --delete`
+removable-media fallback, `EFI/BOOT/BOOTX64.EFI` -- and `rsync -a --checksum --delete`
 copies that to the mirror along with everything else. Most firmwares will boot
 the second disk from the fallback path once the first is gone or deselected, and
 all of them let you pick it manually from the firmware boot menu.
@@ -411,7 +416,7 @@ diff -r /boot /boot-mirror && echo "mirror clean"
 | `boot.mirroredEsp.mirror.mountPoint` | `"/boot-mirror"` | Passive replica; must differ from primary (asserted). |
 | `boot.mirroredEsp.mirror.device` | `null` | `mkForce`d into `fileSystems`. |
 | `boot.mirroredEsp.mountOptions` | `[ "umask=0077" ]` | Added to both ESPs. Concatenates with disko's `defaults`. |
-| `boot.mirroredEsp.rsyncFlags` | `[ "-a" "--delete" ]` | See Trap 3 before changing. |
+| `boot.mirroredEsp.rsyncFlags` | `[ "-a" "--checksum" "--delete" ]` | See Trap 3 before changing. |
 | `boot.mirroredEsp.rsyncExcludes` | `[ ]` | `--exclude=` list. See Trap 10. |
 | `boot.mirroredEsp.recovery.enable` | `false` | Restore the pinned payload after every install. |
 | `boot.mirroredEsp.recovery.directory` | `"/var/lib/boot-recovery"` | Must be outside the store and outside the ESP (asserted). |

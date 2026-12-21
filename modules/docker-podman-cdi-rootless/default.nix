@@ -85,6 +85,17 @@ in
       type = lib.types.bool;
       default = true;
     };
+
+    rootlessExcludeUsers = lib.mkOption {
+      description = ''
+        Extra users excluded from the rootless `docker` user unit via
+        `ConditionUser` (e.g. `["sddm"]` where a display manager user has no
+        subuid range and lingering would otherwise start a failing daemon).
+      '';
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "sddm" ];
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -113,5 +124,9 @@ in
         };
       };
     };
+
+    systemd.user.services.docker.unitConfig.ConditionUser = lib.mkIf (
+      !cfg.usePodman && cfg.enableRootless && cfg.rootlessExcludeUsers != [ ]
+    ) (lib.mkForce ([ "!root" ] ++ map (u: "!${u}") cfg.rootlessExcludeUsers));
   };
 }

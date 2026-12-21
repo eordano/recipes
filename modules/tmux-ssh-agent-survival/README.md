@@ -124,6 +124,3 @@ or export `SSH_AUTH_SOCK=$HOME/.ssh/agent.sock` from your login profile.
 - Agent forwarding is a trust decision. Anyone with root on the remote host
   can use your forwarded agent for as long as you're connected. Prefer
   per-host `ForwardAgent` in `~/.ssh/config` over a blanket `ForwardAgent yes`.
-## See also
-
-- [tmux-ssh-agent-stable-sock](tmux-ssh-agent-stable-sock.md) -- covers the same stable-symlink trick but uses the `programs.stableAgentSock` namespace, bundles an optional opinionated tmux config, and enables the fish hook by default alongside bash.

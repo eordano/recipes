@@ -291,7 +291,7 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
       serviceConfig = {
-        ExecStart = "${pkgs.prometheus-nvidia-gpu-exporter}/bin/nvidia_gpu_exporter --web.listen-address=:9835";
+        ExecStart = "${pkgs.prometheus-nvidia-gpu-exporter}/bin/nvidia_gpu_exporter --web.listen-address=127.0.0.1:9835";
         Restart = "always";
         RestartSec = "5s";
         DynamicUser = true;
@@ -363,7 +363,7 @@ in
           endpoints = lib.flatten [
             (lib.optional config.services.prometheus.exporters.node.enable "http://localhost:${toString config.services.prometheus.exporters.node.port}/metrics")
             (lib.optional cfg.postgresqlExporter.enable "http://localhost:${toString cfg.postgresqlExporter.port}/metrics")
-            (lib.optional cfg.enableGPUMetrics "http://localhost:9835/metrics")
+            (lib.optional cfg.enableGPUMetrics "http://127.0.0.1:9835/metrics")
             (lib.optional config.services.prometheus.exporters.nut.enable "http://localhost:${toString config.services.prometheus.exporters.nut.port}/ups_metrics?target=${cfg.upsName}@localhost:3493")
           ];
           scrape_interval_secs = cfg.scrapeIntervalSecs;
@@ -584,13 +584,18 @@ in
                   max_size = cfg.vectorBufferMaxSize;
                   when_full = "block";
                 };
+            metricsBuf = {
+              type = "memory";
+              max_events = 10000;
+              when_full = "drop_newest";
+            };
             forwardLogs = lib.listToAttrs (
               map (u: {
                 name = "forward_logs_${sanitize u}";
                 value = {
                   type = "vector";
                   inputs = [ "add_labels" ];
-                  address = "${u}:${toString cfg.logsPort}";
+                  address = "http://${u}:${toString cfg.logsPort}";
                   compression = if cfg.compression then "gzip" else "none";
                   buffer = buf;
                   acknowledgements.enabled = true;
@@ -611,9 +616,9 @@ in
                     value = {
                       type = "vector";
                       inputs = [ "label_metrics" ] ++ cfg.extraForwardMetricsInputs;
-                      address = "${u}:${toString cfg.metricsPort}";
+                      address = "http://${u}:${toString cfg.metricsPort}";
                       compression = if cfg.compression then "gzip" else "none";
-                      buffer = buf;
+                      buffer = metricsBuf;
                       acknowledgements.enabled = false;
                       request = {
                         timeout_secs = 120;
@@ -637,6 +642,25 @@ in
     };
 
     systemd.services.vector = {
+      preStart =
+        let
+          onDisk =
+            s:
+            let
+              b = s.buffer or { };
+            in
+            builtins.isAttrs b && (b.type or "memory") == "disk";
+          keep = attrNames (lib.filterAttrs (_: onDisk) config.services.vector.settings.sinks);
+        in
+        ''
+          for d in "$STATE_DIRECTORY"/buffer/v2/forward "$STATE_DIRECTORY"/buffer/v2/forward_logs "$STATE_DIRECTORY"/buffer/v2/forward_metrics "$STATE_DIRECTORY"/buffer/v2/forward_logs_* "$STATE_DIRECTORY"/buffer/v2/forward_metrics_*; do
+            [ -d "$d" ] || continue
+            case "''${d##*/}" in
+              ${lib.concatStringsSep "|" (keep ++ [ "keep-none" ])}) ;;
+              *) rm -rf "$d" ;;
+            esac
+          done
+        '';
       after = mkIf (cfg.enableGeoIP && cfg.geoipUpdaterService != null) [ cfg.geoipUpdaterService ];
       wants = mkIf (cfg.enableGeoIP && cfg.geoipUpdaterService != null) [ cfg.geoipUpdaterService ];
       serviceConfig = {

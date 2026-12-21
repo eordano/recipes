@@ -239,10 +239,20 @@ pkgs.testers.runNixOSTest {
           return out.split("\n")[0].strip()
 
 
+      def gen_grep(n):
+          return (
+              "grep -El '^(version Generation "
+              + str(n)
+              + " NixOS|version "
+              + str(n)
+              + "$)' "
+              + ESP
+              + "/loader/entries/nixos-*.conf"
+          )
+
+
       def gen_conf(n):
-          out = machine.succeed(
-              "grep -l 'version Generation " + str(n) + " NixOS' " + ESP + "/loader/entries/nixos-*.conf"
-          ).strip()
+          out = machine.succeed(gen_grep(n)).strip()
           return out.split("\n")[0]
 
 
@@ -373,10 +383,10 @@ pkgs.testers.runNixOSTest {
 
       with subtest("generation GC really happened"):
           # configurationLimit = 2 dropped generations 1 and 2 ...
-          machine.fail("grep -l 'version Generation 1 NixOS' " + ESP + "/loader/entries/nixos-*.conf")
-          machine.fail("grep -l 'version Generation 2 NixOS' " + ESP + "/loader/entries/nixos-*.conf")
-          machine.succeed("grep -l 'version Generation 3 NixOS' " + ESP + "/loader/entries/nixos-*.conf")
-          machine.succeed("grep -l 'version Generation 4 NixOS' " + ESP + "/loader/entries/nixos-*.conf")
+          machine.fail(gen_grep(1))
+          machine.fail(gen_grep(2))
+          machine.succeed(gen_grep(3))
+          machine.succeed(gen_grep(4))
           # ... and with them, generation 2's initrd FILE. This is the trap:
           # an unpinned recovery entry pointing at an old generation would be
           # dangling exactly here.

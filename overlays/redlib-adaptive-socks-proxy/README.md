@@ -1,141 +1,104 @@
 # Route Redlib Traffic Through a Rotating SOCKS5 Proxy Pool
 
-A nixpkgs overlay that patches [redlib](https://github.com/redlib-org/redlib)'s
-HTTP client to route all Reddit traffic through a **rotating pool of SOCKS5
-proxies**, using a sticky, fastest-first connector that only rotates when
-Reddit actually blocks you.
+A nixpkgs overlay that builds the [Nachtalb fork of redlib](https://github.com/Nachtalb/redlib)
+(release 2026.1210.1) and patches its HTTP client so all Reddit traffic goes
+through a pool of SOCKS5 proxies. It stays on one proxy while that proxy works
+and moves to the next one when it stops answering.
 
-## The problem
+## Why the fork
 
-Reddit aggressively blocks requests originating from datacenter / cloud IP
-ranges. Host a redlib instance on almost any VPS or colo box and Reddit starts
-returning HTTP 403 (and occasionally 5xx) for its API calls -- the frontend
-loads but every listing / comment fetch fails. redlib itself dials Reddit
-directly over an HTTP/2 rustls client with no proxy support, so there is no
-built-in escape hatch.
+Reddit moved towards logged-in-only access in late 2026. Upstream redlib 0.36
+and 0.40.0 ask one API without an account; for comment pages and search Reddit
+answers that with a block page. 0.40.0's default Chrome and Firefox profiles
+got the block page for listings too.
 
-The usual answer -- "just set `HTTP_PROXY`" -- doesn't help, because redlib's
-`hyper` client is built with a plain `HttpsConnector<HttpConnector>` that
-ignores proxy environment variables entirely.
+The fork asks several backends in turn (the anonymous API, the GraphQL API the
+Android app uses, the logged-out HTML, and the website with a logged-in
+session), changes its browser profile when Reddit blocks one, and reads
+sessions from `REDLIB_REDDIT_COOKIE_FILE`, which it rereads while running. In
+December 2026 it served listings, comments, search, user pages and wikis
+through a proxy with no session at all. Upstream is merging it
+(redlib-org/redlib#616).
 
-## The approach
+## The problem the patch solves
 
-Patch `src/client.rs` so the connector is a pool of SOCKS5 backends read
-from the runtime env var `ALL_PROXY` (fallback `HTTPS_PROXY`), parsed as a
-comma-separated list of `socks5://host:port` URIs. The list is treated as
-already ordered fastest-first (produce that ordering however you like -- a
-latency-probing sidecar, a static hand-ranked list, etc.).
+Reddit blocks requests from datacenter and cloud address ranges. The fork reads
+`ALL_PROXY` itself, but it takes one proxy. When that exit dies or gets
+blocked, the instance is down until somebody changes the variable and restarts
+it.
 
-The connector (`AdaptiveSocks`) is sticky: every TCP connect goes through
-the same backend, identified by a shared atomic index, until something
-downstream calls `advance_backend()`. Only a Reddit 403 or 5xx advances the
-index -- at which point the next request lands on the next-fastest proxy and
-parks there.
+## What the patch does
 
-The request loop retries up to `MAX_ATTEMPTS` (4) times: on a 403/5xx it calls
-`advance_backend()` and retries against the next exit, capped so a fully-blocked
-rotation can't loop forever. On a healthy backend the first attempt wins.
+`src/client.rs`:
 
-## The key insight / trap
+- `ALL_PROXY` (fallback `HTTPS_PROXY`) is a comma-separated list of
+  `socks5://host:port` URIs, ordered fastest first. Order it however you like:
+  a latency probe, a hand-ranked list.
+- Every client redlib builds uses the proxy at a shared index.
+- `advance_backend()` moves the index on and rebuilds the clients, at most once
+  in 5 seconds. It runs when a request to Reddit fails to connect, when Reddit
+  answers 5xx, and when the OAuth client cannot be created (otherwise a dead
+  first proxy keeps redlib in its start-up retry loop for ever).
+- When the fork changes its browser profile because Reddit blocked it, the
+  proxy moves on as well: the block page looks the same for a blocked profile
+  and a blocked address.
+- `socks5://` is rewritten to `socks5h://`: the proxy resolves Reddit's names,
+  not the host.
 
-You pay the rotation cost only when you are actually being blocked. A naive
-"pick a random proxy per request" design throws away the TLS session on every
-call and multiplies handshake latency across the whole proxy chain. This design
-instead:
+redlib refuses to start (a panic on the first request) when neither variable is
+set or none of the URIs parses. The pool is mandatory in this build, so a
+missing proxy never turns into requests from the host's own address.
 
-- Re-enables `hyper`'s connection pool and keeps the connector stuck on one
-  backend, so a run of successful (200) requests **reuses a single TCP + TLS
-  handshake** through one proxy.
-- Advances to the next proxy lazily, only on a real block signal -- so a
-  fast, working exit is used until it stops working, not abandoned per-request.
+### Caching and concurrency (`redlib-perf.patch`)
 
-Two non-obvious details baked into the patch:
+- `src/backends/mod.rs`: raises `fetch_fresh`'s LRU cache from `max_size = 100, ttl_secs = 30`
+  to `max_size = 2000, ttl_secs = 180` (3 minutes), and routes `Kind::Subreddit` paths
+  (`/r/<sub>/about.json` and `/r/<sub>/api/widgets`) through a separate `fetch_fresh_long`
+  cache (`max_size = 2000, ttl_secs = 3600`, 1 hour).
+- `src/subreddit.rs`: in `community()`, computes the listing path up front and fetches
+  `Post::fetch_from()` concurrently with `subreddit()` and `widgets()` via `tokio::join!`
+  when the feed is not filtered out, avoiding a second sequential Reddit RTT on cold
+  subreddit loads while keeping NSFW gating, quarantine, and error handling intact.
 
-- HTTP/1 instead of HTTP/2. The original client called `.enable_http2()`.
-  Tunnelling HTTP/2 through the SOCKS connector is dropped in favour of
-  `.enable_http1()` -- simpler and reliable through the proxy pool.
-- Pool keys don't include the proxy. `hyper` keys idle connections by
-  `(scheme, host)`, not by which SOCKS proxy dialed them. So an
-  `advance_backend()` call does not eagerly retire pooled connections; the
-  new backend is only dialed on the next pool miss, and Reddit sees a fresh TLS
-  handshake then. This is fine (and intended) but worth knowing when reasoning
-  about when a rotation actually takes effect.
+## The build
 
-- Request rebuild per attempt. `hyper::Body` is not `Clone`, so each retry
-  reconstructs the `Request` with a fresh empty body and re-applies the (already
-  shuffled) header set. The per-iteration cost is trivial next to a Reddit
-  round-trip.
+The fork's client, `wreq`, compiles BoringSSL. The overlay adds what that needs
+to nixpkgs' redlib 0.36 recipe: `cmake`, `perl`, `git` (the BoringSSL crate
+applies its patches with it), `pkg-config` and `zstd` (nixpkgs makes `zstd-sys`
+use the system library) and the bindgen hook.
 
-## The cargo-vendor hash trap
+The check phase is off: many of the fork's tests call Reddit, and its test
+binary aborts in the offline sandbox.
 
-The patch adds a crate dependency -- `hyper-socks2` and its transitive deps
-(`async-socks5`, `futures-executor`, `futures-macro`, ...) -- to `Cargo.toml` and
-`Cargo.lock`. That changes the vendored-dependencies hash, so
-`rustPlatform.fetchCargoVendor`'s `hash` must be recomputed. The hash in
-`default.nix` will not match your redlib version.
-
-Set it to a fake value and let Nix tell you the right one:
-
-```nix
-hash = prev.lib.fakeHash;   # then build; copy the "got:" hash from the error
-```
+The patch adds no crate, so the vendor hash is the one of the fork's
+`Cargo.lock`. After a version bump set it to `prev.lib.fakeHash`, build, and
+copy the `got:` value.
 
 ## Usage
 
-Add the overlay to your nixpkgs config:
-
 ```nix
 {
-  nixpkgs.overlays = [
-    (import ./overlays/redlib-adaptive-socks-proxy)
-  ];
+  nixpkgs.overlays = [ (import ./overlays/redlib-adaptive-socks-proxy) ];
+
+  systemd.services.redlib.environment.ALL_PROXY =
+    "socks5://10.0.0.2:1080,socks5://10.0.0.3:1080";
 }
 ```
-
-or when importing nixpkgs directly:
-
-```nix
-import nixpkgs {
-  inherit system;
-  overlays = [ (import ./overlays/redlib-adaptive-socks-proxy) ];
-}
-```
-
-Then run redlib with the proxy pool in its environment. With the upstream NixOS
-module:
-
-```nix
-systemd.services.redlib.environment.ALL_PROXY =
-  "socks5://10.0.0.2:1080,socks5://10.0.0.3:1080";
-```
-
-Order the URIs fastest-first -- the connector honours that order and only walks
-down the list when Reddit blocks the current exit. redlib will **refuse to
-start** (panics in the `LazyLock`) if neither `ALL_PROXY` nor `HTTPS_PROXY` is
-set, or if the value parses to zero usable URIs -- the proxy pool is mandatory in
-this build, by design.
 
 The directory contains:
 
-- `default.nix` -- the overlay (`applyPatches` on the source, then re-pins
-  `cargoDeps` via `fetchCargoVendor`).
-- `redlib-socks-connector.patch` -- the source fix to `Cargo.toml`,
-  `Cargo.lock`, and `src/client.rs`.
+- `default.nix`: the overlay (version, source, vendor hash, build inputs).
+- `redlib-socks-connector.patch`: the change to `src/client.rs`,
+  `src/oauth.rs` and `src/backends/scraped.rs`.
+- `redlib-perf.patch`: cache sizing/TTL tuning in `src/backends/mod.rs` and
+  parallel metadata + listing fetches in `src/subreddit.rs`.
 
 ## Caveats
 
-- Patch line offsets. The patch targets specific line ranges in
-  `src/client.rs`, `Cargo.toml`, and `Cargo.lock`. If your redlib version has
-  moved those lines, regenerate the patch against your pinned source. The
-  transformation is mechanical: add the `hyper-socks2` dep, add the
-  `AdaptiveSocks` connector + `BACKEND_INDEX` + `advance_backend()`, wrap the
-  connector, and replace the single-shot `request()` body with the
-  retry-on-403/5xx loop.
-- You must supply the proxies. This overlay does not run or manage any SOCKS
-  server or latency prober -- it only teaches redlib to consume a
-  comma-separated `socks5://` list. Point it at whatever pool you operate.
-- No SOCKS auth. The connector builds each `SocksConnector` with
-  `auth: None`. If your proxies need username/password auth, extend the parser
-  to carry credentials from the URI into `SocksConnector.auth`.
-- Upstream may add proxy support. If redlib ships native proxy support,
-  prefer it and drop this overlay.
+- Regenerate the patch for a new redlib version: clone the tag, apply, fix the
+  rejects, `git diff`.
+- You supply the proxies. The overlay runs no SOCKS server and no prober.
+- No SOCKS authentication is tested. `wreq` accepts `socks5://user:pass@host`,
+  so it may work as is.
+- An advance does not close the previous proxy's idle connections; they time
+  out on their own.

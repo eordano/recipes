@@ -42,16 +42,18 @@ let
     pkgs.grafanaPlugins.grafanaPlugin
       or (pkgs.callPackage "${pkgs.path}/pkgs/servers/monitoring/grafana/plugins/grafana-plugin.nix" { });
   externalizedDatasources = {
-    prometheus = grafanaPlugin {
-      pname = "prometheus";
-      version = "13.2.4";
-      zipHash = "sha256-9pEz5kqWbxgwDRmcJygvSnG3pgIPsIkb4A+vAHREumA=";
-    };
-    loki = grafanaPlugin {
-      pname = "loki";
-      version = "13.2.2";
-      zipHash = "sha256-jQnd1GU++r86pNMdqYrqnkbONdj4vXe97lzkZaWHa+g=";
-    };
+    prometheus =
+      pkgs.grafanaPlugins.prometheus or (grafanaPlugin {
+        pname = "prometheus";
+        version = "13.2.4";
+        zipHash = "sha256-9pEz5kqWbxgwDRmcJygvSnG3pgIPsIkb4A+vAHREumA=";
+      });
+    loki =
+      pkgs.grafanaPlugins.loki or (grafanaPlugin {
+        pname = "loki";
+        version = "13.2.2";
+        zipHash = "sha256-jQnd1GU++r86pNMdqYrqnkbONdj4vXe97lzkZaWHa+g=";
+      });
   };
   useLoki = !useVictoria;
 
@@ -226,6 +228,12 @@ in
         this false. Only enable it when the ports are bound to a trusted
         interface or sit behind an authenticated tunnel/mTLS proxy.
       '';
+    };
+
+    collectLocal = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Collect the receiver's journal and scrape its node exporter directly.";
     };
 
     vectorPort = mkOption {
@@ -765,7 +773,7 @@ in
               acknowledgements.enabled = false;
             };
 
-            sources.central_journal = {
+            sources.central_journal = mkIf cfg.collectLocal {
               type = "journald";
               current_boot_only = true;
               exclude_units = [ "vector.service" ];
@@ -775,8 +783,8 @@ in
               type = "remap";
               inputs = [
                 "agent_logs"
-                journalStage
               ]
+              ++ optional cfg.collectLocal journalStage
               ++ optional cfg.udmSyslog.enable "udm_parse";
               source = ''
                 if !exists(.labels) {
@@ -933,7 +941,7 @@ in
 
           }
           (mkIf useLoki {
-            transforms.drop_loki_query_cancel_noise = {
+            transforms.drop_loki_query_cancel_noise = mkIf cfg.collectLocal {
               type = "filter";
               inputs = [ "central_journal" ];
               condition = {
@@ -1068,16 +1076,19 @@ in
             CapabilityBoundingSet = [ "CAP_DAC_READ_SEARCH" ];
             AmbientCapabilities = [ "CAP_DAC_READ_SEARCH" ];
             ReadWritePaths = [ "/var/lib/vector" ];
+            TimeoutStopSec = "15s";
           };
           after = [
             metricsUnit
             logsUnit
           ]
+          ++ optional config.services.tailscale.enable "tailscaled.service"
           ++ optional (cfg.enableGeoIP && cfg.geoipUpdaterUnit != null) cfg.geoipUpdaterUnit;
           wants = [
             metricsUnit
             logsUnit
           ]
+          ++ optional config.services.tailscale.enable "tailscaled.service"
           ++ optional (cfg.enableGeoIP && cfg.geoipUpdaterUnit != null) cfg.geoipUpdaterUnit;
         };
 
@@ -1297,8 +1308,8 @@ in
                 { targets = [ "localhost:${toString cfg.prometheusPort}" ]; }
               ];
             }
-            nodeScrapeJob
           ]
+          ++ optional cfg.collectLocal nodeScrapeJob
           ++ cfg.extraScrapeJobs;
           storage.tsdb.out_of_order_time_window = "10m";
         };
@@ -1347,8 +1358,8 @@ in
                 }
               ];
             }
-            nodeScrapeJob
           ]
+          ++ optional cfg.collectLocal nodeScrapeJob
           ++ cfg.extraScrapeJobs;
         };
       };

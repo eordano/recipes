@@ -1,6 +1,7 @@
 {
   lib,
   config,
+  options,
   ...
 }:
 let
@@ -94,10 +95,9 @@ in
 
       schedExt = mkOption {
         description = ''
-          `services.scx.scheduler` to run, e.g. "scx_lavd" or "scx_rusty".
-          Desktop/latency win only -- leave `null` on headless hosts. REQUIRES
-          the BPF JIT, which hardening tiers commonly disable; asserted below.
-          Values are validated by `services.scx.scheduler` itself.
+          `services.scx-loader.config.default_sched` to run, e.g. "scx_lavd" or
+          "scx_rusty". Desktop/latency win only -- leave `null` on headless hosts.
+          REQUIRES the BPF JIT, which hardening tiers commonly disable; asserted below.
         '';
         type = types.nullOr types.str;
         default = null;
@@ -329,6 +329,13 @@ in
             that hardening regression.
           '';
         }
+        {
+          assertion = !cfg.hardeningTier.apply || (options ? hardening);
+          message = ''
+            tuning.hardeningTier.apply = true requires a module that declares
+            options.hardening (such as the nixos-hardening-tiers recipe).
+          '';
+        }
       ];
     }
 
@@ -341,9 +348,9 @@ in
     (mkIf (t.l1dFlush != null) { security.virtualisation.flushL1DataCache = t.l1dFlush; })
     (mkIf (t.ioUring == false) { boot.kernel.sysctl."kernel.io_uring_disabled" = 2; })
     (mkIf (t.schedExt != null) {
-      services.scx = {
+      services.scx-loader = {
         enable = true;
-        scheduler = t.schedExt;
+        config.default_sched = t.schedExt;
       };
     })
 
@@ -365,7 +372,9 @@ in
     }
 
     (mkIf (cfg.memory.arcMaxBytes != null) {
+      boot.kernelParams = [ "zfs.zfs_arc_max=${toString cfg.memory.arcMaxBytes}" ];
       boot.extraModprobeConfig = "options zfs zfs_arc_max=${toString cfg.memory.arcMaxBytes}\n";
+      boot.kernel.sysfs.module.zfs.parameters.zfs_arc_max = cfg.memory.arcMaxBytes;
     })
 
     (mkIf (cfg.storage.manageZfs && hasZfs) (mkMerge [
@@ -383,12 +392,14 @@ in
       })
     ]))
 
-    (mkIf cfg.hardeningTier.apply {
-      hardening = {
-        basic = lib.mkDefault cfg.hardeningTier.basic;
-        medium = lib.mkDefault cfg.hardeningTier.medium;
-      };
-    })
+    (lib.optionalAttrs (options ? hardening) (
+      mkIf cfg.hardeningTier.apply {
+        hardening = {
+          basic = lib.mkDefault cfg.hardeningTier.basic;
+          medium = lib.mkDefault cfg.hardeningTier.medium;
+        };
+      }
+    ))
 
     (mkIf cfg.hardeningTier.unlockKernelModules {
       security.lockKernelModules = lib.mkOverride 900 false;

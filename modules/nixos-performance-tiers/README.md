@@ -358,7 +358,7 @@ another module's option path exists. Two ways to use it:
 | `tuning.tradeoffs.pti` | `null` | `security.forcePageTableIsolation`. |
 | `tuning.tradeoffs.l1dFlush` | `null` | `security.virtualisation.flushL1DataCache` (`never`/`cond`/`always`). |
 | `tuning.tradeoffs.ioUring` | `null` | `false` => `kernel.io_uring_disabled = 2`. |
-| `tuning.tradeoffs.schedExt` | `null` | `services.scx.scheduler`. Asserted against the effective BPF JIT sysctl. |
+| `tuning.tradeoffs.schedExt` | `null` | `services.scx-loader.config.default_sched`. Asserted against the effective BPF JIT sysctl. |
 | `tuning.cpu.governor` | `"performance"` if `role == "builder"`, else `null` | `powerManagement.cpuFreqGovernor`, `mkDefault`. |
 | `tuning.cpu.slabNoMerge` | `true` | `slab_nomerge` kernel param. |
 | `tuning.cpu.slabDebug` | `false` | `slub_debug=FZP`. DEBUG ONLY. |

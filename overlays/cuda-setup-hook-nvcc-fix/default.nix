@@ -3,6 +3,7 @@
   nvccNativeBuildInputFor ? [ ],
   extraCmakeFlagsFor ? { },
   extraPostInstallFor ? { },
+  cmakeAliasOfAliasFixFor ? [ ],
   patchSetupHook ? false,
   requireCudaSupport ? true,
 }:
@@ -75,8 +76,27 @@ let
         postInstall = (old.postInstall or "") + "\n" + extra;
       });
 
+  aliasOfAliasFix = ''
+    substituteInPlace ./CUDA.cmake --replace-fail \
+      'add_library(''${_target} ALIAS CUDA::''${_target})' \
+      'add_library(''${_target} INTERFACE IMPORTED GLOBAL)
+      target_link_libraries(''${_target} INTERFACE CUDA::''${_target})'
+  '';
+
+  applyAliasOfAliasFix =
+    name: pkg:
+    if lib.elem name cmakeAliasOfAliasFixFor && lib.versionAtLeast prev.cmake.version "4.5" then
+      pkg.overrideAttrs (old: {
+        postPatch = (old.postPatch or "") + "\n" + aliasOfAliasFix;
+      })
+    else
+      pkg;
+
   targetNames = lib.unique (
-    nvccNativeBuildInputFor ++ lib.attrNames extraCmakeFlagsFor ++ lib.attrNames extraPostInstallFor
+    nvccNativeBuildInputFor
+    ++ lib.attrNames extraCmakeFlagsFor
+    ++ lib.attrNames extraPostInstallFor
+    ++ cmakeAliasOfAliasFixFor
   );
 
   fixCudaScope =
@@ -85,14 +105,16 @@ let
       cudaFinal: cudaPrev:
       lib.genAttrs (lib.filter (name: cudaPrev ? ${name}) targetNames) (
         name:
-        applyExtraPostInstall name (
-          applyExtraCmakeFlags name (
-            if lib.elem name nvccNativeBuildInputFor then
-              cudaPrev.${name}.overrideAttrs (old: {
-                nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ cudaFinal.cuda_nvcc ];
-              })
-            else
-              cudaPrev.${name}
+        applyAliasOfAliasFix name (
+          applyExtraPostInstall name (
+            applyExtraCmakeFlags name (
+              if lib.elem name nvccNativeBuildInputFor then
+                cudaPrev.${name}.overrideAttrs (old: {
+                  nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ cudaFinal.cuda_nvcc ];
+                })
+              else
+                cudaPrev.${name}
+            )
           )
         )
       )

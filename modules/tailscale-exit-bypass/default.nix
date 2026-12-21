@@ -58,6 +58,10 @@ let
           ${lib.optionalString (route.tcpDport != null) ''
             printf 'tcp_dport=%s\n' "${toString route.tcpDport}"
           ''}
+          ${lib.optionalString (route.inInterfaces != [ ]) ''
+            printf 'in_interfaces=%s\n' "${lib.concatStringsSep "," route.inInterfaces}"
+            printf 'prerouting_prio=dstnat+10\n'
+          ''}
         } | sha256sum | awk '{print $1}'
       )
       old_hash=$(cat "$state_hash" 2>/dev/null || true)
@@ -96,6 +100,19 @@ let
               "ip daddr @bypass_targets meta mark set ${route.fwmark}"
           }
         }
+        ${lib.optionalString (route.inInterfaces != [ ]) ''
+          chain prerouting_mark {
+            type filter hook prerouting priority dstnat + 10; policy accept;
+            iifname { ${lib.concatMapStringsSep ", " (i: ''"${i}"'') route.inInterfaces} } ${
+              if route.udpDport != null then
+                "udp dport ${toString route.udpDport} ip daddr @bypass_targets meta mark set ${route.fwmark}"
+              else if route.tcpDport != null then
+                "tcp dport ${toString route.tcpDport} ip daddr @bypass_targets meta mark set ${route.fwmark}"
+              else
+                "ip daddr @bypass_targets meta mark set ${route.fwmark}"
+            }
+          }
+        ''}
         chain postrouting_snat {
           type nat hook postrouting priority srcnat; policy accept;
           meta mark ${route.fwmark} masquerade
@@ -237,6 +254,19 @@ let
         description = "If set, only TCP traffic with this destination port matches the bypass.";
       };
 
+      inInterfaces = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "vm-fp" ];
+        description = ''
+          Optional list of ingress interfaces whose forwarded packets should
+          also be marked in a `prerouting` mangle chain (in addition to locally
+          generated `output` packets). Needed for routed/TAP microVMs whose
+          packets are forwarded by the host rather than originating on host
+          sockets.
+        '';
+      };
+
       fwmark = lib.mkOption {
         type = lib.types.str;
         example = "0x42";
@@ -331,6 +361,7 @@ in
             "network-online.target"
           ];
           wantedBy = [ "multi-user.target" ];
+          stopIfChanged = false;
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;

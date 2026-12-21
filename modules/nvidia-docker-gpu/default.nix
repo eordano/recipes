@@ -58,6 +58,14 @@ in
   config = lib.mkIf cfg.enable {
     hardware.nvidia-container-toolkit.enable = true;
 
+    # Upstream NixOS attaches Requires=nvidia-container-toolkit-cdi-generator.service
+    # to docker and podman without After=/Before=, allowing containers to start before
+    # /var/run/cdi/nvidia-container-toolkit.json is written.
+    systemd.services.nvidia-container-toolkit-cdi-generator.before = [
+      "docker.service"
+      "podman.service"
+    ];
+
     virtualisation.docker = {
       enable = true;
       enableOnBoot = true;

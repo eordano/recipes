@@ -10,6 +10,8 @@ let
 
   inherit (cfg) databases;
 
+  download = cfg.source == null;
+
   geoipUpdater = pkgs.writeShellScriptBin "geoip-updater" ''
     set -eu
 
@@ -32,12 +34,27 @@ in
   options.modules.services.geoip-databases = {
     enable = mkEnableOption "shared GeoIP (GeoLite2) database provider";
 
+    source = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      example = literalExpression "inputs.geolite";
+      description = ''
+        A directory that already holds the databases, such as a non-flake
+        input pinned in flake.lock (`github:P3TERX/GeoLite.mmdb/download`).
+        When set, nothing downloads at runtime: dataDir is this store path,
+        and the module creates no user, updater, timer or activation script.
+        The databases are as fresh as the pin.
+      '';
+    };
+
     dataDir = mkOption {
       type = types.str;
-      default = "/var/lib/geoip-databases";
+      default = if cfg.source != null then "${cfg.source}" else "/var/lib/geoip-databases";
+      defaultText = literalExpression ''if source != null then "''${source}" else "/var/lib/geoip-databases"'';
       description = ''
-        Directory the .mmdb files are written to. Consumers read this path
-        directly (they should never download their own copy).
+        Directory the .mmdb files are read from (and, without source, written
+        to). Consumers read this path directly (they should never download
+        their own copy).
       '';
     };
 
@@ -93,61 +110,69 @@ in
     };
   };
 
-  config = mkIf cfg.enable {
-    users.users.${cfg.user} = {
-      isSystemUser = true;
-      inherit (cfg) group;
-      description = "GeoIP database updater";
-    };
-
-    users.groups.${cfg.group} = { };
-
-    systemd.tmpfiles.rules = [
-      "d ${cfg.dataDir} 0755 ${cfg.user} ${cfg.group} - -"
-    ];
-
-    systemd.services.geoip-updater = {
-      description = "Update GeoIP databases";
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
-      wantedBy = [ "multi-user.target" ];
-
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStart = "${geoipUpdater}/bin/geoip-updater";
-        Restart = "on-failure";
-        RestartSec = "30s";
-        User = cfg.user;
-        Group = cfg.group;
-        StandardOutput = "journal";
-        StandardError = "journal";
-
-        PrivateTmp = true;
-        ProtectHome = true;
-        NoNewPrivileges = true;
-        ReadWritePaths = [ cfg.dataDir ];
+  config = mkIf cfg.enable (mkMerge [
+    {
+      assertions = map (db: {
+        assertion = download || builtins.pathExists "${cfg.source}/${db}";
+        message = "modules.services.geoip-databases.source has no ${db}";
+      }) databases;
+    }
+    (mkIf download {
+      users.users.${cfg.user} = {
+        isSystemUser = true;
+        inherit (cfg) group;
+        description = "GeoIP database updater";
       };
-    };
 
-    systemd.timers.geoip-updater = {
-      description = "Update GeoIP databases periodically";
-      wantedBy = [ "timers.target" ];
-      partOf = [ "geoip-updater.service" ];
+      users.groups.${cfg.group} = { };
 
-      timerConfig = {
-        OnCalendar = cfg.updateInterval;
-        OnBootSec = "5min";
-        Persistent = true;
-        RandomizedDelaySec = cfg.randomizedDelaySec;
+      systemd.tmpfiles.rules = [
+        "d ${cfg.dataDir} 0755 ${cfg.user} ${cfg.group} - -"
+      ];
+
+      systemd.services.geoip-updater = {
+        description = "Update GeoIP databases";
+        after = [ "network-online.target" ];
+        wants = [ "network-online.target" ];
+        wantedBy = [ "multi-user.target" ];
+
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${geoipUpdater}/bin/geoip-updater";
+          Restart = "on-failure";
+          RestartSec = "30s";
+          User = cfg.user;
+          Group = cfg.group;
+          StandardOutput = "journal";
+          StandardError = "journal";
+
+          PrivateTmp = true;
+          ProtectHome = true;
+          NoNewPrivileges = true;
+          ReadWritePaths = [ cfg.dataDir ];
+        };
       };
-    };
 
-    system.activationScripts.geoip-databases = ''
-      if [ ! -f ${cfg.dataDir}/${builtins.head cfg.databases} ]; then
-        echo "GeoIP databases not found. Starting initial download..."
-        ${pkgs.systemd}/bin/systemctl start geoip-updater.service || true
-      fi
-    '';
-  };
+      systemd.timers.geoip-updater = {
+        description = "Update GeoIP databases periodically";
+        wantedBy = [ "timers.target" ];
+        partOf = [ "geoip-updater.service" ];
+
+        timerConfig = {
+          OnCalendar = cfg.updateInterval;
+          OnBootSec = "5min";
+          Persistent = true;
+          RandomizedDelaySec = cfg.randomizedDelaySec;
+        };
+      };
+
+      system.activationScripts.geoip-databases = ''
+        if [ ! -f ${cfg.dataDir}/${builtins.head cfg.databases} ]; then
+          echo "GeoIP databases not found. Starting initial download..."
+          ${pkgs.systemd}/bin/systemctl start geoip-updater.service || true
+        fi
+      '';
+    })
+  ]);
 }

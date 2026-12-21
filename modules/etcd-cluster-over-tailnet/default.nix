@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  pkgs,
   ...
 }:
 
@@ -210,7 +211,27 @@ in
       extraConf.AUTO_COMPACTION_RETENTION = cfg.autoCompactionRetention;
     };
 
-    systemd.services.etcd.serviceConfig.TimeoutStartSec = cfg.startTimeoutSec;
+    systemd.services.etcd = {
+      after = lib.optional (cfg.interface == "tailscale0") "tailscaled.service";
+      wants = lib.optional (cfg.interface == "tailscale0") "tailscaled.service";
+      serviceConfig = {
+        TimeoutStartSec = cfg.startTimeoutSec;
+        RestartSec = lib.mkDefault 2;
+        ExecStartPre =
+          let
+            waitAddr = pkgs.writeShellScript "etcd-wait-mesh-addr" ''
+              for _ in $(${pkgs.coreutils}/bin/seq 1 150); do
+                if ${pkgs.iproute2}/bin/ip -o addr show dev ${lib.escapeShellArg cfg.interface} 2>/dev/null | ${pkgs.gnugrep}/bin/grep -Fq ${lib.escapeShellArg nodeAddress}; then
+                  exit 0
+                fi
+                ${pkgs.coreutils}/bin/sleep 0.1
+              done
+              echo "etcd-wait-mesh-addr: ${nodeAddress} not yet on ${cfg.interface}, letting etcd try anyway" >&2
+            '';
+          in
+          [ "+${waitAddr}" ];
+      };
+    };
 
     networking.firewall.interfaces.${cfg.interface}.allowedTCPPorts = [
       cfg.clientPort

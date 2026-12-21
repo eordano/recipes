@@ -44,6 +44,23 @@ downloads its own copy.
   spreads the scheduled refresh across a fleet so many hosts don't all hit the
   mirror in the same minute.
 
+- Or skip the download entirely. Set `source` to a directory that already
+  holds the files, typically a non-flake input pinned in `flake.lock`:
+
+  ```nix
+  inputs.geolite = { url = "github:P3TERX/GeoLite.mmdb/download"; flake = false; };
+  # ...
+  modules.services.geoip-databases.source = inputs.geolite;
+  ```
+
+  `dataDir` then points into the Nix store, and the module creates no user,
+  updater, timer or activation script: the host makes no request at runtime,
+  and the databases are as fresh as the lock (every `nix flake update`
+  refreshes them). The mirror's `download` branch is one orphan commit
+  replaced daily, so a lock older than GitHub keeps unreferenced commits only
+  evaluates where the store or a cache still holds it. Consumers drop their
+  ordering on `geoip-updater.service`, which no longer exists.
+
 ## Usage
 
 ```nix

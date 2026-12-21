@@ -204,12 +204,14 @@ in
       type = types.listOf types.str;
       default = [
         "-a"
+        "--checksum"
         "--delete"
       ];
       description = ''
-        Flags for the mirroring rsync. `--delete` is the point: the mirror must
-        be an exact replica, not a union of every generation that was ever
-        installed, or it silently fills up and then diverges.
+        Flags for the mirroring rsync. `--delete` keeps the mirror an exact
+        replica instead of a growing union of old generations, and `--checksum`
+        avoids FAT32's 2-second mtime granularity skipping same-length files
+        like `loader/loader.conf` when two generations are installed back to back.
       '';
     };
 

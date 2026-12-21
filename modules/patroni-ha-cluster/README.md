@@ -49,6 +49,35 @@ trigger an election**.
   you must change them with `patronictl edit-config`. The module still declares
   them so a fresh cluster bootstraps correctly and so the intended values are
   documented in one place.
+- WAL retention is sized for members that go away for a while, because
+  `use_slots = true` alone does not keep them replicable. Patroni drops a
+  member's replication slot `member_slots_ttl` after the member disappears
+  from the DCS (upstream default 1800 s), and once the slot is gone the
+  leader recycles WAL at its checkpoint pace; a member that comes back after
+  that loops on `requested WAL segment ... has already been removed`, stays
+  "running" (so a bare `/replica` check is still 200) and silently serves
+  frozen data until someone reinits it. A member down for a reboot, a kernel
+  upgrade or a long apply routinely exceeds 30 minutes, so the module sets:
+  - `member_slots_ttl = 86400`: a member absent for up to a day keeps its slot
+    and resumes streaming on its own.
+  - `max_slot_wal_keep_size = "8GB"`: the most WAL a slot may pin, so a member
+    gone for longer than that cannot fill the leader's disk; past it the slot
+    is invalidated and the member needs `patronictl reinit`.
+  - `wal_keep_size = "4GB"`: WAL kept regardless of slots, covering a member
+    whose slot was dropped or that follows a cascading `replicatefrom` peer
+    rather than the leader.
+
+  The two sizes are not additive: retained WAL is the larger of
+  `wal_keep_size` and what the slots still need, capped at
+  `max_slot_wal_keep_size`, so the leader's worst case is ~8 GB of `pg_wal`
+  plus checkpoint slack. That assumes every member keeps at least ~12 GB free
+  on the volume holding `postgresqlDataDir` (the fleet's smallest member disk
+  is 32 GB at 56 % used, 15 GB free); shrink both before adding a smaller
+  member. The values are bootstrap-only like everything under `bootstrap.dcs`:
+  on a live cluster apply them with
+  `patronictl edit-config --set member_slots_ttl=86400 --set postgresql.parameters.wal_keep_size=4GB --set postgresql.parameters.max_slot_wal_keep_size=8GB`
+  (one DCS write, picked up by every member on its next loop; both GUCs are
+  reloadable, no restart).
 - `retry_timeout` is deliberately generous (20s). Patroni's etcd3 client
   divides `retry_timeout` across the configured hosts. With 3 etcd nodes that is
   ~6.7s/host; a tighter 10s could expire a distant member's key during a normal

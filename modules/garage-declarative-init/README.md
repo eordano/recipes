@@ -41,6 +41,15 @@ reconciler, so the object store's shape is version-controlled and reproducible.
   around in the layout under a node ID nobody will ever see again. Bootstrapping
   a genuinely new multi-node cluster is a deliberate operator action, not
   something a boot-time reconciler should attempt.
+- It changes nothing until Garage is ready, and it tries again by itself.
+  `garage-init` first needs `garage status` to answer and, when
+  `replicationFactor` is above 1, a quorum of healthy nodes
+  (`replicationFactor / 2 + 1`). Without that it exits 1 before it touches the
+  layout, a bucket or a key. A bucket that could not be created fails the run
+  too. systemd starts the unit again every 10 seconds with no start limit
+  (`Restart=on-failure`, `StartLimitIntervalSec=0`), so the setup completes
+  without a person once the peers answer. Every step reads the live state
+  first, so a repeated run is safe.
 - Declarative buckets via `ensureBuckets` -- created if missing, skipped if
   present.
 - Declarative access keys via `ensureAccess` -- access/secret key material is

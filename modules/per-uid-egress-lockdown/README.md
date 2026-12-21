@@ -328,7 +328,7 @@ squid <= 6 and want it.
 
     launcher = {
       command   = "exec npm run --silent build";
-      packages  = with pkgs; [ coreutils bash nodejs_22 ];
+      packages  = with pkgs; [ coreutils bash nodejs_26 ];
       workingDirectory = "/src";
       stateMounts = {
         "/src/out"        = "out";

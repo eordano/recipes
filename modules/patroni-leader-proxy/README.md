@@ -26,7 +26,12 @@ within `inter x fall` seconds. Clients only ever talk to `127.0.0.1:<port>`; the
 proxy quietly follows the leader around the cluster.
 
 An optional read-only pool health-checks `/replica` and round-robins across live
-replicas.
+replicas. With `readPreference` (members, nearest first) it instead sends every
+read connection to the first healthy member in that order, health-checked with
+`/read-only` so the leader counts too, falling back down the list -- reads stay
+on the local network while writes cross to wherever the leader is. Both read
+checks carry `?lag=<readMaxLag>` (default `64MB`), because a bare `/replica` or
+`/read-only` is 200 for any *running* replica, however far behind it is.
 
 ```
   client --▶ 127.0.0.1:5432 (HAProxy, this host)
@@ -66,7 +71,9 @@ set `readPort`, `127.0.0.1:5433` for reads (any live replica).
 | `pgPort` | `5432` | PostgreSQL port on each node (forwarded to). |
 | `restApiPort` | `8008` | Patroni REST API port (health-checked). |
 | `port` | `5432` | Local read-write listen port. |
-| `readPort` | `null` | Local read-only (replica round-robin) port; off by default. |
+| `readPort` | `null` | Local read-only port; off by default. |
+| `readPreference` | `[ ]` | Members to read from, nearest first (empty: round-robin across replicas). |
+| `readMaxLag` | `"64MB"` | `?lag=` bound on the read pool's health check; `null` trusts any running replica (see below). |
 | `bindAddresses` | `[ "127.0.0.1" ]` | Where HAProxy listens (see below). |
 | `extraAfterUnits` | `[ ]` | Extra `after=` units, e.g. a VPN (see below). |
 | `checkInter` / `checkTimeout` / `checkFall` / `checkRise` | `5s` / `8s` / `5` / `2` | Health-check tuning (see below). |
@@ -90,6 +97,21 @@ This requires HAProxy 3.1 or newer. On older builds HAProxy rejects the unknown
 keyword and refuses to start, which is at least a loud failure rather than a
 quiet misroute.
 
+### A stale replica is "healthy" unless you ask about lag
+
+Patroni's `/replica` and `/read-only` answer 200 for every member whose
+PostgreSQL is running in recovery. They say nothing about whether it is still
+receiving WAL: a replica whose walreceiver loops on `requested WAL segment ...
+has already been removed` (its slot was dropped while it was away and the
+leader recycled the WAL) stays 200 for days, and a `balance first` read pool
+that prefers it sends every read to data that is hours or days old. Only the
+`lag` query parameter makes Patroni compare the member's position with the
+leader's: `/read-only?lag=64MB` is 503 once the member is more than 64 MiB
+behind. `readMaxLag` appends that parameter to both read checks (default
+`64MB`; Patroni accepts bytes or `kB`/`MB`/`GB`/`TB`). Size it to what your
+readers tolerate, not to what the replication link usually achieves: a check
+that flaps on normal WAN jitter is wrong, but a bound that lets a stopped
+replica serve reads is worse. `null` restores the bare URI.
 
 WAN-tolerant timings. If the proxy health-checks nodes across a high-latency
 link (a stretched cross-region cluster), a healthy `/primary` check can take
@@ -130,6 +152,19 @@ If that bridge IP may not exist yet when HAProxy starts, allow non-local binds:
 ```nix
 boot.kernel.sysctl."net.ipv4.ip_nonlocal_bind" = 1;
 ```
+
+### A demoted leader keeps its pooled sessions unless told otherwise
+
+HAProxy marks the old leader DOWN within a few checks after a switchover, but
+established TCP sessions to it stay open: every client with a connection pool
+(Synapse, the mautrix bridges, anything on a long-lived ORM pool) keeps talking
+to what is now a read-only replica and fails every write with
+`cannot execute ... in a read-only transaction` until it is restarted. The RW
+pool therefore carries `on-marked-down shutdown-sessions`: the moment `/primary`
+stops answering 200 on a server, HAProxy closes the sessions to it and the pools
+reconnect through the proxy to the new leader. Learned on 2026-11-14, when a
+switchover to a new member left Synapse, two bridges and a web app on stale
+pools for ten minutes.
 
 ## Notes
 
